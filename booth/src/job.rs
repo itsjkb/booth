@@ -1015,6 +1015,9 @@ pub struct Analyzed {
     /// that whoever folds this in can tell a blank to fill from somebody's
     /// answer to ask about, without opening the file again.
     pub tagged_genre: String,
+    /// The key the file's own tags say, as Camelot, or empty. It is taken over
+    /// the one heard: see [`booth_cli::tag::Metadata::key`].
+    pub tagged_key: String,
     /// Every beat, when the grid bends. Empty when a tempo says it all.
     pub beat_ms: Vec<u32>,
     pub phrases: Vec<Phrase>,
@@ -1084,6 +1087,7 @@ pub fn read_record(id: u32, path: &Path, hashes: bool) -> Track {
     // confidence stays at zero, which marks it as the tag's answer rather than
     // the model's: a heard genre fills a blank, and asks before replacing this.
     track.genre = metadata.genre.map(|genre| genre.trim().to_string()).unwrap_or_default();
+    track.key = metadata.key.unwrap_or_default();
 
     if !hashes {
         return track;
@@ -1223,6 +1227,8 @@ pub fn analyze_file(
     // of decoding, so not made conditional on there being a model; a WAV
     // simply has none.
     let tagged_genre = tagged_genre(path);
+    let tagged_key =
+        booth_cli::tag::read_metadata(path).ok().and_then(|tags| tags.key).unwrap_or_default();
     let heard_genres = match &styles {
         Some(styles) => booth_cli::analysis::genre_tempo::heard(styles),
         None => kept.into_iter().collect(),
@@ -1301,6 +1307,7 @@ pub fn analyze_file(
         genre_confidence: heard.as_ref().map(|style| style.confidence).unwrap_or(0.0),
         tempo_octave: analysis.octave.map(|octave| octave.genre.id.to_string()).unwrap_or_default(),
         tagged_genre,
+        tagged_key,
         beat_ms: bent,
         phrases,
         cues,

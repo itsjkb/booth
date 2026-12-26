@@ -149,7 +149,7 @@ fn write_analysis(args: &AnlzArgs, path: &Path) -> Result<Vec<String>> {
         written.push(format!("{}: {} sections", out.display(), sections.len()));
     }
 
-    let key = listened.camelot();
+    let key = key_of(path, &listened);
     Ok(vec![format!(
         "{}: {:.2} BPM{}, {} beats, {} phrases, {} cues\n  {}",
         path.display(),
@@ -160,6 +160,15 @@ fn write_analysis(args: &AnlzArgs, path: &Path) -> Result<Vec<String>> {
         listened.cues.iter().filter(|c| c.is_hot()).count(),
         written.join("\n  ")
     )])
+}
+
+/// The key a file is taken to be in: what its tags say, and what was heard
+/// where they say nothing. Whoever tagged it used a key finder they chose.
+fn key_of(path: &Path, listened: &analysis::TrackAnalysis) -> String {
+    crate::tag::read_metadata(path)
+        .ok()
+        .and_then(|tags| tags.key)
+        .unwrap_or_else(|| listened.camelot())
 }
 
 /// Put a drive image into a CDJ-3000 emulator's USB slot.
@@ -1612,7 +1621,7 @@ fn prepare(
     };
     let key = match supplied {
         Some(prep) if !prep.key.is_empty() => prep.key.clone(),
-        _ => listened.camelot(),
+        _ => key_of(parent.map_or(path, PathBuf::as_path), &listened),
     };
     if let Some(prep) = supplied {
         let mut kept = Vec::new();

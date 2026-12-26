@@ -669,6 +669,16 @@ fn fill_info(track: &mut Track, from: &booth_cli::rekordbox::master::Track) -> b
         track.year = from.year;
         touched |= from.year.is_some();
     }
+    // rekordbox read these out of the file's tags or had them typed into it.
+    // Left marked as a guess, the first lookup that found no fingerprint put
+    // the file's name over them, without asking.
+    if !from.artist.trim().is_empty()
+        && !from.title.trim().is_empty()
+        && track.artist == from.artist.trim()
+        && track.title == from.title.trim()
+    {
+        track.from_tags = true;
+    }
 
     // These have no equivalent anywhere else, so they are taken whenever
     // rekordbox has more of them: a play count is a fact about history
@@ -2576,6 +2586,7 @@ impl Library {
             }
             claim_older_cues(track);
             forget_scrambled_phrases(track);
+            give_back_names(track);
         }
         // The searches a collection starts with, under the names they had.
         // Only where neither half was touched: a search somebody renamed or
@@ -2632,6 +2643,44 @@ fn claim_older_cues(track: &mut Track) {
 fn forget_scrambled_phrases(track: &mut Track) {
     if std::mem::take(&mut track.from_rekordbox.scrambled) {
         track.phrases.clear();
+    }
+}
+
+/// Put back the names an older version lost on a track Mixed In Key renamed.
+///
+/// It read `10A - 124 - Title` as an artist called 10A, and wrote that over
+/// names rekordbox had given, because it took those for guesses. The file still
+/// has them. One that cannot be read now is left for the next time, and an
+/// imported track that has kept its names has them marked as somebody's.
+fn give_back_names(track: &mut Track) {
+    if track.from_tags {
+        return;
+    }
+    if !crate::guess::is_key_for_artist(&track.path, &track.artist) {
+        let from_path = crate::guess::from_path(&track.path);
+        let named = !track.artist.trim().is_empty()
+            && !track.title.trim().is_empty()
+            && track.artist != from_path.artist
+            && track.path.file_stem().is_none_or(|stem| *stem != *track.title);
+        track.from_tags = named && !track.from_rekordbox.is_empty();
+        return;
+    }
+    let Ok(tags) = booth_cli::tag::read_metadata(&track.path) else { return };
+    let text = |value: Option<String>| value.unwrap_or_default().trim().to_string();
+    let (artist, title, album) = (text(tags.artist), text(tags.title), text(tags.album));
+    crate::info!(
+        "#{} was read as by {:?}, which is its key; its file says {artist:?}, {title:?}",
+        track.id,
+        track.artist
+    );
+    // The tempo, where there was no album for it to go over.
+    if !track.album.is_empty() && track.album.trim().parse::<f64>().is_ok() {
+        track.album = album;
+    }
+    track.from_tags = !artist.is_empty() && !title.is_empty();
+    track.artist = artist;
+    if !title.is_empty() {
+        track.title = title;
     }
 }
 
@@ -3281,6 +3330,49 @@ mod tests {
             my_tags: vec!["peak time".into()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn names_from_rekordbox_are_an_answer_and_not_a_guess() {
+        let mut track = Track::placeholder(1);
+        track.path = "/music/10A - 128 - a.flac".into();
+        track.fill_from(&rekordbox_track(), &Bring::EVERYTHING, None);
+        assert!(track.from_tags, "a lookup that finds nothing would write the path over them");
+    }
+
+    #[test]
+    fn a_track_named_after_its_key_gets_its_names_back_from_its_file() {
+        use booth_cli::audio::encode::{write_file, Codec, EncodeOptions};
+        let dir = std::env::temp_dir().join(format!("booth-key-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("10A - 124 - 21688507_Frederik_Hendrik.flac");
+        let audio = booth_cli::audio::Audio::new(44_100, vec![vec![0.1; 4_410]; 2]).unwrap();
+        write_file(&path, &audio, Codec::Flac, &EncodeOptions::default()).unwrap();
+        let tags = booth_cli::tag::Metadata {
+            artist: Some("Frederik Hendrik".into()),
+            title: Some("10A - 124 - Het Verleeden".into()),
+            album: Some("Stoer".into()),
+            ..Default::default()
+        };
+        let overwrite = booth_cli::tag::OnExisting::Overwrite;
+        booth_cli::tag::write_tags(&path, &tags, overwrite, None).unwrap();
+
+        let mut track = Track::placeholder(1);
+        track.path = path.clone();
+        (track.artist, track.title) = ("10A".into(), "21688507_Frederik_Hendrik".into());
+        track.album = "124".into();
+        let mut gone = track.clone();
+        give_back_names(&mut track);
+        assert_eq!(track.artist, "Frederik Hendrik");
+        assert_eq!(track.title, "10A - 124 - Het Verleeden");
+        assert_eq!(track.album, "Stoer");
+        assert!(track.from_tags);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        give_back_names(&mut gone);
+        assert_eq!(gone.artist, "10A", "left for when its drive is back");
+        assert!(!gone.from_tags);
     }
 
     #[test]

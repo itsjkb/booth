@@ -189,6 +189,13 @@ fn is_container(name: &str) -> bool {
         return true;
     }
     // A bitrate, a year, a disc: `320`, `1997`, `cd1`, `disc 2`, `disk two`.
+    // And a date, `2025-10-30` or `2016-05`: the day a batch was bought.
+    let numbers: Vec<&str> = lower.split(['-', '.', '_', ' ']).collect();
+    if numbers.len() > 1
+        && numbers.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
     let digits = lower.trim_start_matches(|c: char| !c.is_ascii_digit());
     if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
         let rest = lower[..lower.len() - digits.len()].trim();
@@ -324,6 +331,12 @@ fn reading(path: &Path, roots: &[PathBuf]) -> Guess {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let (number, stem) = strip_number(stem.trim());
     guess.track_number = number;
+    // Mixed In Key's `10A - 124 - ` in front of a name is laid out exactly as
+    // `<artist> - <album> - <title>` is, and was read as one.
+    let stem = match booth_cli::analysis::key::Key::mixed_in_key(&stem) {
+        Some((_, name)) => name.to_string(),
+        None => stem,
+    };
 
     // The folders above the file, nearest first, ignoring the ones that are a
     // filing system rather than a name.
@@ -419,6 +432,15 @@ fn misread_under(path: &Path, artist: &str, roots: &[PathBuf]) -> bool {
     !named_folders(path, roots)
         .iter()
         .any(|folder| folder.trim().eq_ignore_ascii_case(artist) && !is_container(folder))
+}
+
+/// Whether an artist is only the key Mixed In Key put in front of the file's
+/// name, which is what the name was read as before [`reading`] knew better.
+pub fn is_key_for_artist(path: &Path, artist: &str) -> bool {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (_, stem) = strip_number(stem.trim());
+    booth_cli::analysis::key::Key::mixed_in_key(&stem)
+        .is_some_and(|(key, _)| key.camelot() == artist.trim())
 }
 
 /// Trim the decoration a download picks up on its way to a disk.
@@ -544,8 +566,26 @@ mod tests {
     }
 
     #[test]
+    fn a_key_and_a_tempo_in_front_of_a_name_are_not_an_artist_and_an_album() {
+        let bare = guess(
+            "/Users/dj/Music/Library/2025-10-30/10A - 124 - 21688507_Frederik_Hendrik_Het_Verleeden_(Original_Mix)_pn.mp3",
+        );
+        assert_eq!((bare.artist.as_str(), bare.album.as_str()), ("", ""), "{bare:?}");
+        assert!(!bare.is_strong(), "nothing here worth writing over a name with");
+
+        let numbered = guess("/Users/dj/Music/Library/2016-05/02 9A - 118 - The Love Fraud.mp3");
+        assert_eq!(numbered.artist, "", "{numbered:?}");
+        assert_eq!(numbered.title, "The Love Fraud");
+
+        let named = guess("/x/10A - 124 - Batu - Marius.mp3");
+        assert_eq!((named.artist.as_str(), named.title.as_str()), ("Batu", "Marius"));
+    }
+
+    #[test]
     fn a_folder_that_is_a_filing_system_is_not_an_artist() {
-        for container in ["Downloads", "music", "FLAC", "320", "Various Artists", "CD2", "2019"] {
+        for container in
+            ["Downloads", "music", "FLAC", "320", "Various Artists", "CD2", "2019", "2025-10-30"]
+        {
             let path = format!("/home/dj/{container}/Some Title.flac");
             let found = guess(&path);
             assert!(found.artist.is_empty(), "{container} was taken for an artist: {found:?}");

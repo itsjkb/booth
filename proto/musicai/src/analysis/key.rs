@@ -88,10 +88,31 @@ impl Key {
     /// importing one, and for measuring this detector against one.
     pub fn parse(text: &str) -> Option<Key> {
         let text = text.trim();
-        if let Some(key) = parse_camelot(text) {
+        if let Some(key) = parse_camelot(text).or_else(|| parse_open_key(text)) {
             return Some(key);
         }
         parse_classical(text)
+    }
+
+    /// The key Mixed In Key put in front of a name, and the name without it.
+    ///
+    /// It writes `10A - 124 - Title` into the title and the file name alike,
+    /// and `10A - 124 - 6 - Title` where it was asked for the energy as well.
+    /// The tempo has to be there: `3A - Title` on its own could be somebody's
+    /// numbering, and a key is not something to take from a coincidence.
+    pub fn mixed_in_key(text: &str) -> Option<(Key, &str)> {
+        let (code, rest) = text.trim_start().split_once(" - ")?;
+        let key = parse_camelot(code.trim())?;
+        let (tempo, rest) = rest.split_once(" - ")?;
+        let tempo: f64 = tempo.trim().parse().ok()?;
+        if !(40.0..=250.0).contains(&tempo) {
+            return None;
+        }
+        let rest = match rest.split_once(" - ") {
+            Some((energy, name)) if matches!(energy.trim().parse::<u8>(), Ok(1..=10)) => name,
+            _ => rest,
+        };
+        Some((key, rest.trim()))
     }
 
     /// The Camelot code a DJ mixes by, e.g. `8A` or `11B`.
@@ -308,6 +329,21 @@ fn parse_classical(text: &str) -> Option<Key> {
     Some(Key { tonic: semitone.rem_euclid(PITCHES as i32) as u8, mode })
 }
 
+/// Open Key notation, `8m` or `1d`, as Traktor writes it: the same wheel as
+/// Camelot's turned seven places, with `d` for major and `m` for minor.
+fn parse_open_key(text: &str) -> Option<Key> {
+    let letter = match text.chars().last()? {
+        'm' => 'A',
+        'd' => 'B',
+        _ => return None,
+    };
+    let number: u32 = text[..text.len() - 1].parse().ok()?;
+    if !(1..=12).contains(&number) {
+        return None;
+    }
+    parse_camelot(&format!("{}{letter}", (number + 6) % 12 + 1))
+}
+
 fn parse_camelot(text: &str) -> Option<Key> {
     let bytes = text.as_bytes();
     if bytes.len() < 2 || bytes.len() > 3 {
@@ -376,6 +412,26 @@ mod tests {
     const G: i32 = 67;
     const A: i32 = 69;
     const B: i32 = 71;
+
+    #[test]
+    fn open_key_is_the_same_wheel_seven_places_round() {
+        for (open, camelot) in [("1m", "8A"), ("1d", "8B"), ("12m", "7A"), ("6m", "1A")] {
+            assert_eq!(Key::parse(open).unwrap().camelot(), camelot, "{open}");
+        }
+        assert_eq!(Key::parse("13m"), None);
+        assert_eq!(Key::parse("Dm").unwrap().camelot(), "7A", "a note is still a note");
+    }
+
+    #[test]
+    fn the_prefix_mixed_in_key_writes_is_a_key_and_not_part_of_the_name() {
+        let read = |text| Key::mixed_in_key(text).map(|(key, rest)| (key.camelot(), rest));
+        assert_eq!(read("10A - 124 - Het Verleeden"), Some(("10A".into(), "Het Verleeden")));
+        assert_eq!(read("8A - 120 - 6 - Say What"), Some(("8A".into(), "Say What")));
+        assert_eq!(read("4A - 125.5 - A - B"), Some(("4A".into(), "A - B")));
+        for not in ["3A - Title", "Batu - 124 - Title", "13A - 124 - Title", "1A - 1999 - Title"] {
+            assert_eq!(read(not), None, "{not}");
+        }
+    }
 
     #[test]
     fn c_major_is_named_and_coded_correctly() {

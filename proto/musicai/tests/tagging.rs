@@ -63,6 +63,7 @@ fn metadata() -> Metadata {
         artist_mbid: Some("art-mbid".into()),
         acoustid: Some("acoust-id".into()),
         remixer: None,
+        key: None,
     }
 }
 
@@ -585,6 +586,27 @@ fn a_remixer_tag_is_read_from_a_flac_and_an_mp3() {
     id3::TagLike::set_text(&mut tag, "TPE4", "Hodge");
     tag.write_to_path(&mp3, id3::Version::Id3v24).unwrap();
     assert_eq!(booth_cli::tag::read_metadata(&mp3).unwrap().remixer.as_deref(), Some("Hodge"));
+}
+
+#[test]
+fn the_key_is_mixed_in_keys_before_the_key_fields() {
+    let dir = Scratch::new("key-read");
+    let key = |path: &std::path::Path| booth_cli::tag::read_metadata(path).unwrap().key;
+
+    let mp3 = dir.track(Codec::Mp3);
+    let mut tag = id3::Tag::new();
+    id3::TagLike::set_text(&mut tag, "TKEY", "Ebm");
+    tag.write_to_path(&mp3, id3::Version::Id3v24).unwrap();
+    assert_eq!(key(&mp3).as_deref(), Some("2A"), "the field, where it is all there is");
+    id3::TagLike::set_text(&mut tag, "TIT2", "3A - 125 - Moderno");
+    tag.write_to_path(&mp3, id3::Version::Id3v24).unwrap();
+    assert_eq!(key(&mp3).as_deref(), Some("3A"), "another program wrote over the field");
+
+    let flac = dir.track(Codec::Flac);
+    let mut tag = metaflac::Tag::read_from_path(&flac).unwrap();
+    tag.set_vorbis("INITIALKEY", vec!["12m"]);
+    tag.save().unwrap();
+    assert_eq!(key(&flac).as_deref(), Some("7A"));
 }
 
 #[test]

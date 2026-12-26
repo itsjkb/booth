@@ -31,6 +31,9 @@ const VOICE_LOW_HZ: f32 = 200.0;
 const VOICE_HIGH_HZ: f32 = 4_000.0;
 /// Kick drums and bass lines, for finding the downbeat.
 const LOW_HZ: f32 = 200.0;
+/// Where a kick drum is loudest.
+const KICK_LOW_HZ: f32 = 40.0;
+const KICK_HIGH_HZ: f32 = 120.0;
 /// Where a clap or a snare cracks: on the 2 and the 4, in most dance music.
 const MID_LOW_HZ: f32 = 1_000.0;
 const MID_HIGH_HZ: f32 = 5_000.0;
@@ -60,6 +63,10 @@ pub struct Features {
     /// The same, restricted to the bottom of the spectrum. A kick lands here
     /// and a hi-hat does not, which is how the downbeat is found.
     pub low_flux: Vec<f32>,
+    /// How much louder the kick's own octave got, from 40 to 120 Hz: the rise in
+    /// amplitude, not in its logarithm as the fluxes are. An off-beat bass note
+    /// rises as far as a kick on a log scale and nothing like as far on this.
+    pub kick: Vec<f32>,
     /// The same, from 1 to 5 kHz: a clap's crack or a snare's, which in most
     /// dance music is on the 2 and the 4 and so says where the 1 is not.
     pub mid_flux: Vec<f32>,
@@ -147,6 +154,8 @@ pub fn extract(audio: &Audio) -> Features {
     let voice_bins = bin_range(bin_hz, bins, VOICE_LOW_HZ, VOICE_HIGH_HZ);
     let low_bins = bin_range(bin_hz, bins, 0.0, LOW_HZ);
     let mid_bins = bin_range(bin_hz, bins, MID_LOW_HZ, MID_HIGH_HZ);
+    let kick_bins = bin_range(bin_hz, bins, KICK_LOW_HZ, KICK_HIGH_HZ);
+    let mut last_thump = 0.0f32;
     let chord_bins = bin_range(bin_hz, bins, CHORD_LOW_HZ, CHORD_HIGH_HZ);
     let bass_bins = bin_range(bin_hz, bins, BASS_LOW_HZ, BASS_HIGH_HZ);
     let pitch_of: Vec<usize> = (0..bins).map(|bin| pitch_class(bin as f32 * bin_hz)).collect();
@@ -158,6 +167,7 @@ pub fn extract(audio: &Audio) -> Features {
         flux: Vec::with_capacity(frames),
         low_flux: Vec::with_capacity(frames),
         mid_flux: Vec::with_capacity(frames),
+        kick: Vec::with_capacity(frames),
         chroma: Vec::with_capacity(frames * PITCHES),
         bass: Vec::with_capacity(frames * PITCHES),
         density: Vec::with_capacity(frames),
@@ -189,6 +199,7 @@ pub fn extract(audio: &Audio) -> Features {
         let mut band_energy = [0.0f64; BANDS];
         let mut chord = [0.0f32; PITCHES];
         let mut bass = [0.0f32; PITCHES];
+        let mut thump = 0.0f32;
 
         for bin in 0..bins {
             let mid = mid_spec[bin].norm_sqr() * scale;
@@ -211,6 +222,9 @@ pub fn extract(audio: &Audio) -> Features {
             }
             if bin >= bass_bins.0 && bin < bass_bins.1 {
                 bass[pitch_of[bin]] += power.sqrt();
+            }
+            if bin >= kick_bins.0 && bin < kick_bins.1 {
+                thump += power.sqrt();
             }
         }
 
@@ -239,6 +253,9 @@ pub fn extract(audio: &Audio) -> Features {
         features.flux.push(flux);
         features.low_flux.push(low_flux);
         features.mid_flux.push(mid_flux);
+        // The first frame has nothing to have risen from.
+        features.kick.push(if frame == 0 { 0.0 } else { (thump - last_thump).max(0.0) });
+        last_thump = thump;
         features.chroma.extend_from_slice(&chord);
         features.bass.extend_from_slice(&bass);
         features.density.push(core_flux / core_bins.1.max(1) as f32);

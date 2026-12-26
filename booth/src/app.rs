@@ -7906,7 +7906,12 @@ fn take_analysis(track: &mut Track, analyzed: &job::Analyzed) -> bool {
         track.beats = analyzed.beats;
         track.beat_ms = analyzed.beat_ms.clone();
     }
-    if !kept.key {
+    // The file's own word before either program's: somebody ran a key finder
+    // over it because they trust that one. Its confidence is not known.
+    if !analyzed.tagged_key.is_empty() {
+        track.key.clone_from(&analyzed.tagged_key);
+        track.key_confidence = 0.0;
+    } else if !kept.key {
         track.key = analyzed.key.clone();
         track.key_confidence = analyzed.key_confidence;
     }
@@ -9842,8 +9847,11 @@ impl App {
                 "key",
                 &if track.key.is_empty() {
                     "none".to_string()
-                } else {
+                } else if track.key_confidence > 0.0 {
                     format!("{} {:.2}", track.key, track.key_confidence)
+                } else {
+                    // Not measured here: out of the file's tags or rekordbox.
+                    track.key.clone()
                 },
                 !track.key.is_empty(),
             );
@@ -20261,6 +20269,26 @@ mod tests {
             take_analysis(&mut track, &analyzed);
             assert_eq!(track.bpm, 64.0, "with nothing kept, the analysis is the answer");
             assert_eq!(track.key, "3B");
+        }
+
+        #[test]
+        fn the_key_in_the_files_tags_is_taken_over_rekordboxs_and_the_one_heard() {
+            let mut track = Track::placeholder(1);
+            track.key = "9A".into();
+            track.from_rekordbox = crate::library::Kept { key: true, ..Default::default() };
+            let mut analyzed = job::Analyzed {
+                key: "3B".into(),
+                key_confidence: 1.4,
+                tagged_key: "10A".into(),
+                ..Default::default()
+            };
+            take_analysis(&mut track, &analyzed);
+            assert_eq!((track.key.as_str(), track.key_confidence), ("10A", 0.0));
+
+            analyzed.tagged_key.clear();
+            track.from_rekordbox = crate::library::Kept::default();
+            take_analysis(&mut track, &analyzed);
+            assert_eq!(track.key, "3B", "a file that says nothing is listened to");
         }
 
         #[test]

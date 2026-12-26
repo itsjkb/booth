@@ -2077,7 +2077,9 @@ once a file is found or bought. The sampler's own sounds are left out. Hot cues 
 too, because a player has buttons for A to H.
 
 What comes from rekordbox — grid, key, cues, phrases — is kept when Booth
-analyses the track for its waveform, loudness and energy. **Re-analyse** (shift)
+analyses the track for its waveform, loudness and energy. The key is the exception
+where the file names one itself: the key Mixed In Key put in front of the title,
+or else the key tag, is taken over both rekordbox's and the one Booth hears. **Re-analyse** (shift)
 replaces it with Booth's own.
 On the command line, `booth-cli rekordbox read <path>` lists what is in one
 without changing anything.

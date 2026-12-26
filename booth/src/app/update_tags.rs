@@ -536,6 +536,11 @@ impl App {
         if news.iter().any(|(field, _)| *field == Field::Genre) {
             self.genre_questions.retain(|question| question.id != id);
         }
+        if let Some(key) = said.new_key(track).map(str::to_string) {
+            crate::info!("#{id} key from its file: {:?} becomes {key:?}", track.key);
+            track.key = key;
+            track.key_confidence = 0.0;
+        }
         track.file_said = Some(Box::new(said.kept_for(track)));
     }
 
@@ -577,7 +582,7 @@ impl App {
                 continue;
             };
             let news = said.news(track);
-            if !news.is_empty() {
+            if !news.is_empty() || said.new_key(track).is_some() {
                 updated.push(track.display_title());
             }
             self.take_from_file(id, said, &news);

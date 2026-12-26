@@ -129,6 +129,11 @@ pub struct Said {
     pub year: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genre: String,
+    /// The key, as Camelot, empty where it has none. Not a [`Field`]: nothing
+    /// here writes one. `None` is a file last read before this was kept, which
+    /// is read again for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl Said {
@@ -156,7 +161,17 @@ impl Said {
                 .map(|year| year.to_string())
                 .unwrap_or_default(),
             genre: text(&tags.genre),
+            key: Some(text(&tags.key)),
         }
+    }
+
+    /// The key to take from this file: one it did not say when last read. So a
+    /// key changed since, on a player say, is not put back by scrolling past.
+    pub fn new_key(&self, track: &Track) -> Option<&str> {
+        let before = track.file_said.as_deref().filter(|said| said.path == self.path);
+        let key = self.key.as_deref().filter(|key| !key.is_empty())?;
+        let news = before.and_then(|said| said.key.as_deref()) != Some(key);
+        (news && key != track.key).then_some(key)
     }
 
     pub fn get(&self, field: Field) -> &str {
@@ -341,7 +356,7 @@ impl Watcher {
             let _ = ask.send(Asked {
                 id: track.id,
                 path: track.path.clone(),
-                known: known.map(|said| said.stamp),
+                known: known.filter(|said| said.key.is_some()).map(|said| said.stamp),
                 unmeasured: track.duration_secs <= 0.0,
             });
         }
@@ -372,6 +387,18 @@ mod tests {
         track.genre = genre.into();
         track.file_said = before.map(Box::new);
         track
+    }
+
+    #[test]
+    fn a_key_is_taken_once_and_not_put_back_over_a_later_one() {
+        let now = Said { key: Some("10A".into()), ..said("Batu", "Techno") };
+        let mut track = track("Batu", "Techno", Some(said("Batu", "Techno")));
+        track.key = "3B".into();
+        assert_eq!(now.new_key(&track), Some("10A"), "never asked for its key before");
+        track.file_said = Some(Box::new(now.clone()));
+        assert_eq!(now.new_key(&track), None, "said that already, and 3B is newer");
+        let silent = Said { key: Some(String::new()), ..said("Batu", "Techno") };
+        assert_eq!(silent.new_key(&track), None);
     }
 
     #[test]

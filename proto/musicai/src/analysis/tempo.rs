@@ -731,6 +731,15 @@ const STEADY_FOLD: f32 = 2.0;
 /// than the sixteenth either side, where a hat or a bass note sits.
 const BEAT_REACH: f64 = 0.15;
 
+/// How much more of a kick there has to be half a beat away before a steady
+/// grid is moved there.
+///
+/// Measured against rekordbox's grids on 331 records, mostly house and techno,
+/// whose tempo both agree on: 262 were on the beat before this and 306 are with
+/// it, nearly all the rest being half a beat out. From 1.35 to 1.75 the total
+/// hardly moves; lower, it takes more grids off the kick that were on it.
+const OFF_THE_KICK: f32 = 1.5;
+
 /// A straight grid: beat `k` is at `first + period * k` milliseconds, for `k`
 /// in `beats`.
 struct Line {
@@ -868,6 +877,22 @@ fn hold(envelope: &[f32], period: usize, beats: &[usize], features: &Features) -
     let curve = left - 2.0 * steps[top] + right;
     let nudge = if curve < 0.0 { 0.5 * (left - right) / curve } else { 0.0 };
     let phase = (top as f64 + 0.5 + nudge as f64) / FOLD_STEPS as f64 * period;
+    // Everything above hears a bass note as well as it hears a kick: the low
+    // band runs to 200 Hz and is measured in logarithms, and in a great deal of
+    // house the bass is on the off-beat precisely because the kick is not. So
+    // the two places the beat could be are asked which has the kick in it.
+    let kicks = |phase: f64| -> f32 {
+        let first = ((from as f64 - phase) / period).ceil() as i64;
+        let last = ((to as f64 - phase) / period).floor() as i64;
+        let beats = (first..=last).map(|k| {
+            let at = (phase + period * k as f64).round().max(0.0) as usize;
+            let window = at.saturating_sub(2)..(at + 3).min(features.kick.len());
+            features.kick.get(window).unwrap_or_default().iter().fold(0.0f32, |a, &b| a.max(b))
+        });
+        beats.sum()
+    };
+    let half = if phase >= period / 2.0 { phase - period / 2.0 } else { phase + period / 2.0 };
+    let phase = if kicks(half) > OFF_THE_KICK * kicks(phase) { half } else { phase };
 
     // Each beat of the steady grid, as the onsets have it.
     let reach = (BEAT_REACH * period).round() as usize;
@@ -1950,6 +1975,33 @@ mod tests {
             assert!(of > 60, "{of} beats");
             assert_eq!(on, of, "a hat at {hat} put {} of {of} beats off the kick", of - on);
         }
+    }
+
+    #[test]
+    fn a_bass_note_on_every_off_beat_does_not_pull_the_grid_off_the_kick() {
+        // Plucked, and rich enough to fill the band the kick is heard in, but
+        // with less at the bottom than the kick has.
+        let bpm = 125.0;
+        let mut audio = house(bpm, 32, 0.3, None);
+        let period = 60.0 / bpm;
+        let tau = 2.0 * std::f32::consts::PI;
+        for beat in 0..32 * 4 {
+            let start = RATE as usize / 2 + (RATE as f64 * (beat as f64 + 0.5) * period) as usize;
+            for i in 0..RATE as usize / 6 {
+                let t = i as f32 / RATE as f32;
+                let note: f32 = (1..40).map(|h| (tau * 82.4 * h as f32 * t).sin() / h as f32).sum();
+                let sample = 0.16 * (-9.0 * t).exp() * note;
+                for plane in &mut audio.planes {
+                    if let Some(into) = plane.get_mut(start + i) {
+                        *into += sample;
+                    }
+                }
+            }
+        }
+        let found = detect(&features::extract(&audio));
+        let (on, of) = on_the_kick(&found.grid, bpm);
+        assert!(of > 100, "{of} beats");
+        assert_eq!(on, of, "{} of {of} beats are on the bass", of - on);
     }
 
     #[test]
