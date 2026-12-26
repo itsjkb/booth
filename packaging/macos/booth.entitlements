@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history. -->
 <plist version="1.0">
 <dict>
 	<!-- Recording a set. Under the hardened runtime an audio input is closed
 	     to an app that does not carry this, whatever the user allows. -->
 	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Asking the Music app for its playlists, which the hardened runtime
+	     refuses the same way. -->
+	<key>com.apple.security.automation.apple-events</key>
 	<true/>
 </dict>
 </plist>

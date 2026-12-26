@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Checks the macOS bundle is assembled correctly.
 //!
 //! The bundle layout is the part of packaging most likely to be quietly wrong —
@@ -286,6 +288,26 @@ fn a_signed_app_is_allowed_an_audio_input_and_says_why_it_wants_one() {
         script.contains("--entitlements \"$REPO/packaging/macos/booth.entitlements\""),
         "the signing step does not hand codesign the entitlements"
     );
+}
+
+#[test]
+fn a_signed_app_may_ask_music_for_its_playlists_and_says_why() {
+    let dir = Scratch::new("apple-events");
+    let app = bundle(&dir.0, "1.0.0");
+    let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+    let said = plist
+        .split("<key>NSAppleEventsUsageDescription</key>")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().strip_prefix("<string>"))
+        .and_then(|rest| rest.split_once("</string>"));
+    assert!(said.is_some_and(|(said, _)| said.contains("Music")), "it does not say why");
+    let entitlements = repo().join("packaging/macos/booth.entitlements");
+    let granted = std::fs::read_to_string(entitlements).unwrap();
+    let after = granted
+        .split("<key>com.apple.security.automation.apple-events</key>")
+        .nth(1)
+        .expect("the entitlements leave out asking another app");
+    assert!(after.trim_start().starts_with("<true/>"), "{granted}");
 }
 
 #[test]

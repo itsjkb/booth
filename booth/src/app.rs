@@ -27,6 +27,7 @@ use crate::sync::{self, Level, Plan};
 use crate::theme;
 use crate::wave;
 
+mod apple_music;
 mod choice;
 mod duplicates;
 mod find;
@@ -496,6 +497,10 @@ pub struct App {
     rekordbox: Option<booth_cli::rekordbox::master::Installation>,
     /// The import sheet, while it is open.
     importing: Option<ImportSheet>,
+    /// The Apple Music sheet, while it is open, and the last import from it
+    /// while it can still be taken back.
+    apple_music: Option<apple_music::AppleSheet>,
+    brought: Option<apple_music::Brought>,
     /// The missing tracks sheet, while it is open.
     missing: Option<MissingSheet>,
     /// Which missing track a file is being chosen for, by where it was.
@@ -1607,6 +1612,8 @@ impl App {
             renames: Vec::new(),
             rekordbox: None,
             importing: None,
+            apple_music: None,
+            brought: None,
             missing: None,
             choosing_for: None,
             finding: None,
@@ -2132,6 +2139,7 @@ impl App {
     /// The middle of the window: the list, the prep editor, or neither.
     fn centre(&mut self, ui: &mut Ui) {
         self.undo_line(ui);
+        self.brought_line(ui);
         self.returned_line(ui);
         self.quality_line(ui);
         self.guide(ui);
@@ -3724,9 +3732,12 @@ impl App {
                         ui.close();
                     }
                 }
+                self.apple_music_item(ui);
             })
             .response
-            .on_hover_text("Add folders or files of music, or import from rekordbox.");
+            .on_hover_text(
+                "Add folders or files of music, or import from rekordbox or Apple Music.",
+            );
         });
     }
 
@@ -5706,6 +5717,11 @@ impl App {
                     self.note(brought, theme::go());
                     changed = true;
                 }
+                Update::AppleMusicLists(lists) => self.apple_music_listed(lists),
+                Update::AppleMusic(read) => {
+                    self.merge_apple_music(read);
+                    changed = true;
+                }
                 Update::Levelled { id, outcome } => {
                     self.levelled(id, outcome);
                     changed = true;
@@ -7476,6 +7492,9 @@ impl App {
         }
         if self.importing.is_some() {
             self.import_sheet(ctx);
+        }
+        if self.apple_music.is_some() {
+            self.apple_music_sheet(ctx);
         }
         if self.missing.is_some() {
             self.missing_sheet(ctx);

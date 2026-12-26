@@ -96,6 +96,11 @@ pub enum Job {
     StoreLookup { wanted: Vec<(String, String, String, f64)>, country: String },
     /// Read a rekordbox library and bring across the parts `bring` asks for.
     Rekordbox { path: PathBuf, key: String, bring: crate::library::Bring },
+    /// Ask the Music app what playlists it has.
+    AppleMusicLists,
+    /// Read what is in these of them. `known` is every file the collection
+    /// has, so that a file reached by another path is still that track.
+    AppleMusic { wanted: Vec<crate::apple_music::Listed>, known: Vec<PathBuf> },
     /// Render stem kits.
     Separate {
         tracks: Vec<(u32, PathBuf)>,
@@ -401,6 +406,8 @@ impl Job {
             | Job::ReadTags { .. }
             | Job::Import { .. }
             | Job::Rekordbox { .. }
+            | Job::AppleMusicLists
+            | Job::AppleMusic { .. }
             | Job::Audit { .. }
             | Job::DriveChanges(_)
             | Job::LookForFiles { .. }
@@ -467,6 +474,8 @@ impl Job {
             Job::LookForFiles { paths, .. } => read(&mut claims, paths.iter()),
             Job::Import { paths, .. } => claims.reads_under.extend(paths.iter().cloned()),
             Job::Rekordbox { path, .. } => claims.reads_under.push(path.clone()),
+            // Music is asked where its files are; none of them is opened.
+            Job::AppleMusicLists | Job::AppleMusic { .. } => {}
             Job::Audit { drive, .. } => claims.reads_under.push(drive.clone()),
             // Every file a separation could write, named the way the separator
             // names them, in the one place it writes them. Worked out from the
@@ -555,6 +564,7 @@ impl Job {
             Job::Adopt { .. } => "copying",
             Job::Convert(_) => "converting",
             Job::Rekordbox { .. } => "reading rekordbox",
+            Job::AppleMusicLists | Job::AppleMusic { .. } => "reading Apple Music",
             Job::SearchMissing { .. } | Job::FindMissingIn { .. } => "looking for missing files",
             Job::StoreLookup { .. } => "asking the iTunes Store",
             Job::Retag(_) => "tagging",
@@ -806,6 +816,10 @@ pub enum Update {
     },
     /// A rekordbox library, read and ready to be merged in.
     Rekordbox(Box<Imported>),
+    /// The playlists in the Music app, or why it would not say.
+    AppleMusicLists(Result<Vec<crate::apple_music::Listed>, String>),
+    /// What is in the ones that were asked for.
+    AppleMusic(Vec<crate::apple_music::Contained>),
     /// Files on this computer that could be missing tracks, and how many
     /// audio files were looked at.
     MissingFound {
@@ -2000,6 +2014,29 @@ fn run(job: Job, reporter: &Channel) -> anyhow::Result<()> {
             };
             let imported = Imported { collection, analyses, bring };
             let _ = reporter.tx.send(Update::Rekordbox(Box::new(imported)));
+            (reporter.wake)();
+            Ok(())
+        }
+        Job::AppleMusicLists => {
+            // A refusal goes to the sheet, which is open and waiting for an
+            // answer, rather than ending the job as a failure behind it.
+            let lists = crate::apple_music::list(&|| reporter.cancelled());
+            match &lists {
+                Ok(lists) => crate::info!("Apple Music: {} playlists", lists.len()),
+                Err(why) => crate::warn!("Apple Music: {why}"),
+            }
+            let _ = reporter.tx.send(Update::AppleMusicLists(lists));
+            (reporter.wake)();
+            Ok(())
+        }
+        Job::AppleMusic { wanted, known } => {
+            let total = wanted.len();
+            let read =
+                crate::apple_music::read(&wanted, &known, &|| reporter.cancelled(), &|done| {
+                    reporter.event(Event::Progress { done, total })
+                })
+                .map_err(anyhow::Error::msg)?;
+            let _ = reporter.tx.send(Update::AppleMusic(read));
             (reporter.wake)();
             Ok(())
         }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history. -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
@@ -32,6 +33,10 @@
 	     may: without this key it does not ask, and the input is silence. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Booth records your sets from the mixer or audio interface you choose in Settings. Nothing is recorded until you press Rec, and recordings stay on this Mac.</string>
+	<!-- Asking the Music app for its playlists. macOS asks before an app may
+	     control another, and refuses without asking where this is missing. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Booth reads your playlists from the Music app when you choose Import from Apple Music. It changes nothing in Music.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Jonathan Wilkins. Booth Public Source License. Everything runs locally.</string>
 	<!-- Dropping files on the Dock icon, and "Open With", both go through

@@ -2052,8 +2052,8 @@ the day AlphaTheta changes the key; the constant is `BUNDLED_KEY` in
 `proto/musicai/src/rekordbox/mod.rs`, and blanking it builds a program that asks for one.
 
 **Add music** is a menu: **Folders…**, **Files…** for single files without the
-rest of their folder, and, where rekordbox is installed, **Import from
-rekordbox…**. Booth looks for the library the way rekordbox does: the
+rest of their folder, where rekordbox is installed, **Import from
+rekordbox…**, and on a Mac, [**Import from Apple Music…**](#importing-playlists-from-apple-music). Booth looks for the library the way rekordbox does: the
 `db-path` its agent writes in `rekordboxAgent/storage/options.json`, then
 `~/Library/Pioneer/rekordbox/master.db` (or `%APPDATA%\Pioneer\rekordbox` on
 Windows). Where there is none, the item is left out.
@@ -2100,6 +2100,29 @@ My Tags, which become tags; and the star rating, which becomes a tag like `4★`
 because there are no stars here and losing it entirely would be worse.
 
 Importing the same library twice changes nothing the second time.
+
+## Importing playlists from Apple Music
+
+**Add music → Import from Apple Music…**, on a Mac, lists the playlists in the
+Music app with a tick beside each. The ones Booth does not have are ticked
+already; **Import** brings the ticked ones across, with their folders and in
+their order. It opens Music if it is not running.
+
+The first time, macOS asks whether Booth may control Music. Booth only reads
+from it. Refused, the sheet says where in System Settings to change that; a
+Booth started from a terminal is listed there under the terminal's name.
+
+- A track Booth already has is that track, matched by which file on the disk it
+  is rather than by how its path is spelled: the two can write an accent
+  differently. A file Booth does not have is added and read like any other.
+- A playlist Booth already has, by name, gets the tracks it is missing at the
+  end. Nothing is taken out of it or moved, so a track removed in Music stays in
+  Booth, and one removed in Booth comes back if the playlist is imported again.
+- Two playlists with one name are told apart: the second has its folder after it.
+- Streamed tracks, videos and files that have gone are left out and counted.
+- Smart playlists come across as what they hold today.
+
+**Undo import**, over the list, takes it back for three minutes.
 
 ## Missing tracks
 
