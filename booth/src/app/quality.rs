@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! How good the collection's files are, on the screen: the line over the list
 //! of low-quality ones, and the better files offered in the duplicates sheet.
 //!

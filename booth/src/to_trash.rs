@@ -16,17 +16,11 @@ pub fn send(path: &Path) -> Result<(), String> {
     system(path)
 }
 
-/// The tests that throw a file away do it to a folder of their own: run
+/// The tests that throw a file away just delete it, having made it: run
 /// against the real trash, every run left its files in somebody's.
 #[cfg(test)]
 pub fn send(path: &Path) -> Result<(), String> {
-    static NTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let nth = NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let bin = std::env::temp_dir().join(format!("booth-test-trash-{}-{nth}", std::process::id()));
-    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
-    let went = std::fs::rename(path, bin.join("file")).map_err(|e| e.to_string());
-    let _ = std::fs::remove_dir_all(&bin);
-    went
+    std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(test, allow(dead_code))]
