@@ -9406,7 +9406,7 @@ impl App {
                     .collect();
                 self.library.merge_copy(*keep, *id, &answers);
             }
-            match trash::delete(&path) {
+            match crate::to_trash::send(&path) {
                 Ok(()) => {
                     crate::info!("trashed {}", path.display());
                     self.library.remove(*id);

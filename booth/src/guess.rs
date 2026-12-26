@@ -295,11 +295,18 @@ fn named_folders(path: &Path, roots: &[PathBuf]) -> Vec<String> {
     for root in roots {
         let depth = match (parent.starts_with(root), &resolved) {
             (true, _) => normal_count(root),
-            (false, Some(resolved)) if resolved.starts_with(root) => {
-                let below = normal_count(resolved) - normal_count(root);
-                parts.len().saturating_sub(below)
+            (false, Some(resolved)) => {
+                // The root resolved too: the folder an import was pointed at
+                // can itself sit under a symlink, as everything in a Mac's
+                // temporary folder does.
+                let real = root.canonicalize();
+                let real = real.as_deref().unwrap_or(root);
+                if !resolved.starts_with(real) {
+                    continue;
+                }
+                parts.len().saturating_sub(normal_count(resolved) - normal_count(real))
             }
-            _ => continue,
+            (false, None) => continue,
         };
         skip = skip.max(depth);
     }

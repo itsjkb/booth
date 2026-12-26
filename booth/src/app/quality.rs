@@ -303,7 +303,7 @@ impl App {
         for n in self.swaps.left_behind.clone() {
             let from = self.read_swaps()[n].from.path.clone();
             let bytes = std::fs::metadata(&from).map_or(0, |meta| meta.len());
-            match trash::delete(&from) {
+            match crate::to_trash::send(&from) {
                 Ok(()) => {
                     crate::info!("trashed {}", from.display());
                     self.read_swaps()[n].trashed = true;
