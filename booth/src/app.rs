@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! One window. No modes.
 //!
 //! Rekordbox splits into an export mode and a performance mode — two mental

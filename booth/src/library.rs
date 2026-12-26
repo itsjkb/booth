@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The collection: what is known about each track, and where that is kept.
 //!
 //! A track here is a record about a file, never the file itself. Nothing in

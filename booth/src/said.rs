@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! What a track's file last said about itself, and noticing when it says
 //! something else.
 //!

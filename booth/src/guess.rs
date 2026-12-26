@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! What a file's own path says it is.
 //!
 //! A music library is filed by hand long before anything reads its tags:

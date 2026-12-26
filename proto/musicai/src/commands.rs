@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Implementations of the subcommands, and the pipeline that runs several of
 //! them over one set of files.
 

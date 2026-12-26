@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The work, and the thread it happens on.
 //!
 //! Nothing here draws, and nothing here holds the collection. A job is handed

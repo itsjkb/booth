@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Identifying tracks by sound and writing what we learn into their tags.
 //!
 //! The pipeline is: fingerprint the audio locally, ask AcoustID which

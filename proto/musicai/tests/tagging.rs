@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Tag writing against real flac and mp3 files.
 //!
 //! These are offline: they exercise everything from `Metadata` onwards, which

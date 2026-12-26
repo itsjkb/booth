@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! One pass over the audio, producing everything the analysers need.
 //!
 //! Beat tracking, phrase detection and cue placement all want the same handful

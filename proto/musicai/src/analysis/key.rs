@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Working out a track's musical key.
 //!
 //! Two steps, both standard. A chromagram folds the spectrum down to how much

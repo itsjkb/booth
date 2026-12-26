@@ -1,5 +1,7 @@
 # Booth
 
+> Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 A DJ library that prepares tracks and writes the drives a Pioneer/AlphaTheta
 player reads. It is the interface described in
 [`docs/rekordbox-replacement-spec.md`](../docs/rekordbox-replacement-spec.md),

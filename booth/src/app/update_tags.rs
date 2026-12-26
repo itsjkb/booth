@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! **Update tags**: the collection beside its files, and settling where they
 //! differ.
 //!
