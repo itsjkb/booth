@@ -178,7 +178,7 @@ editor.
 | `in:drive:SANDISK` | what is actually on the stick (a prefix is enough) |
 | `in:playlist:peak` | in a playlist; `in:peak` means the same |
 | `format:mp3 bitrate:<256` | files that will not survive the booth |
-| `energy:>3` | the loud end of a crate |
+| `energy:>=7` | tracks rated 7 or higher on the ten-point Energy scale |
 | `dupes:title+artist` | duplicate groups to merge |
 | `peverelist` | a bare word searches artist, title, album, genre and remixer |
 | `artist:peverelist` | only the artist; `title:` and `album:` likewise |
@@ -590,9 +590,19 @@ inspector.
 
 ## What the columns mean
 
-Artist, Title, Length, BPM, Key, Energy, Genre, Stems, Location. **Click a heading to
-sort by it**; click again to reverse. Names start forwards, measurements start at the
-loud end, and the choice is remembered between runs.
+The browser opens with Title, Artist, Preview, BPM, Key, Energy, Genre and Time.
+**Click a heading to sort by it** and click again to reverse. Names start in
+alphabetical order and measurements start at the high end. Booth remembers
+your choice between runs.
+
+Preview shows the waveform saved by analysis and brings up embedded cover
+art beside the title. Browsing uses the existing cache and leaves the audio
+alone. Mixed In Key prefixes stay in the original tags and the title editor.
+The browser hides those prefixes to make names easier to scan.
+
+**Right-click a heading** to show Stems, Quality or Location, choose the
+Energy scale, or switch to **Compact layout** for shorter, artist-first rows.
+**Reset to default** restores the browser with artwork and previews.
 
 **A playlist opens in its own order.** A set is put together in an order, so in
 a playlist a **#** column comes first, giving each track's place in it, and the
@@ -603,24 +613,15 @@ playlist keeps its own, renaming one takes its sort with it, and the
 collection's sort is left as it was. The collection has no order of its own, so
 the **#** column is not laid out there.
 
-The header stays put when the list is scrolled, and it is where the columns are
-worked. **Drag a boundary between two headings** to resize the column on its
-left. The room comes from the columns of names to its right (Artist, Title,
-Genre, Location), nearest first, and the numbers in between slide along at the
-width they had. **Double-click a boundary** to make the column as wide as the
-longest thing in it. **Right-click the header** for which columns there are at
-all: every column is listed whether it is showing or not, so one turned
-off can be turned back on, and **Reset to default** puts the whole lot back.
-The last column cannot be turned off — the menu to undo it lives on the header.
+The header stays put when the list scrolls. **Drag a boundary between two
+headings** to resize the column on its left. Names and previews to the right
+give up space first. **Double-click a boundary** to fit the longest entry.
+Booth remembers which columns you chose and how wide you left them.
 
-Widths and which columns are on are remembered between runs, alongside the sort
-and the panel sizes. The list always fills the window: the numbers keep their
-width, because half a tempo is a different tempo, and the names share what is
-left in proportion. When that would cut the names too short to tell apart,
-Stems is left out first, then Location, Genre, Energy, Length and Key, until the
-list is wider. The right-click menu marks those **(no room)**, so one that is
-waiting for space does not look like one you turned off. The Missing list always
-keeps Location.
+In a narrow browser, Genre gives way and the artist can move under the title.
+Columns return when the list is wider. The header menu marks columns that
+are waiting for space with **(no room)**. The Missing list always keeps
+Location.
 
 A length comes from the file's header until the track is analysed, which
 measures it. A few files do not say, and show a dash until then.
@@ -654,22 +655,30 @@ path is worse than one that names none.
 
 ## The energy meter
 
-Five blocks, a rank rather than a measurement: what it has to do is sort a crate
-so the tools are at one end and the peak-time records at the other. It is taken
-from the onset density of the loudest fifteen seconds of the track — the peak,
-because what decides where a record sits in a crate is how hard it goes at its
-best, not how much of it is intro.
+**Mixed In Key** is the default. Booth reads the file's `EnergyLevel` tag
+first, then checks for a prefix like `1A - 123 - 7 - Nocturnes` in the title
+or filename. That track scores 7 out of 10. Without a Mixed In Key rating,
+Booth doubles its own five-point score for display, so 4/5 appears as 8/10.
+Hover over a row to see the source. A dash means neither score is available.
+Booth never writes the Mixed In Key rating or replaces it during analysis.
+
+Click **Energy** to sort highest first. Sorting and `energy:` searches use
+the displayed scale. The first sort or search can take a moment while Booth
+checks older imports for ratings in the background. Missing scores sort last.
+Right-click the header and choose **Booth · 1–5** to use the original scale,
+including for saved searches such as `energy:>=4`.
+
+Booth measures how closely spaced the musical onsets are in the busiest
+fifteen seconds of a track. A long intro has little effect on that score.
 
 Measured off the frames rather than off the detected sections, so a track with
 no grid still gets one: not knowing where the bars are is no reason to claim not
 to know how busy it is. Everything above 16 kHz is left out, because it is the
 first thing a lossy codec throws away and counting it would score the same
 record lower as an MP3 than as a FLAC — a fact about the file, not the music.
-An empty meter means nothing was measured, which is not the same as the quietest
-possible record.
 
-The five thresholds are a calibration table, and the raw figure is shown beside
-the rank in the inspector (`3/5 · 0.072`) and logged for every analysis. If a
+The five thresholds are a calibration table, and in Booth mode the raw figure
+appears beside the rank in the measurements and is logged for every analysis. If a
 library comes out lopsided, that number is the evidence for moving them.
 
 Location is the whole path, shortened at `~`. When the column is too narrow it

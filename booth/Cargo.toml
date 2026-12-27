@@ -1,3 +1,5 @@
+# Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 [package]
 name = "booth"
 version = "0.2.9"
@@ -29,6 +31,7 @@ eframe = { version = "0.33", default-features = false, features = [
     "x11",
 ] }
 booth-cli = { path = "../proto/musicai" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rayon = "1"
 # Native file pickers, on the same terms as the other window: the xdg-portal
 # backend needs no GTK development packages, and is async-only, so the dialogs

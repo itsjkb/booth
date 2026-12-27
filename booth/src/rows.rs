@@ -1,16 +1,16 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The list itself: one line per track, stem companions folded away under theirs.
 //!
 //! Drawn by hand rather than with a table widget because every column here has
 //! a fixed job — the numbers are tabular and monospaced so a crate can be
-//! scanned down rather than read across, and the energy meter is five blocks
-//! rather than a number because it is a rank and should not look like a
-//! measurement.
+//! scanned down, and the energy meter pairs that number with a visible rank.
 
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, Rect, Sense, Ui, Vec2};
 
-use crate::library::Track;
+use crate::library::{EnergyScale, Track};
 use crate::theme;
 
 /// A column, which is both something to draw and something to sort by.
@@ -22,6 +22,7 @@ pub enum Column {
     Order,
     Artist,
     Title,
+    Preview,
     /// How long it plays for.
     Length,
     Bpm,
@@ -38,10 +39,11 @@ pub enum Column {
 }
 
 impl Column {
-    pub const ALL: [Column; 11] = [
+    pub const ALL: [Column; 12] = [
         Column::Order,
         Column::Artist,
         Column::Title,
+        Column::Preview,
         Column::Length,
         Column::Bpm,
         Column::Key,
@@ -57,6 +59,7 @@ impl Column {
             Column::Order => "#",
             Column::Artist => "Artist",
             Column::Title => "Title",
+            Column::Preview => "Preview",
             Column::Length => "Length",
             Column::Bpm => "BPM",
             Column::Key => "Key",
@@ -82,10 +85,11 @@ impl Column {
             Column::Order => "Where it comes in the playlist, shown in a playlist",
             Column::Artist => "Who made it",
             Column::Title => "What it is called",
+            Column::Preview => "Show cover art and a waveform from Booth's analysis",
             Column::Length => "How long it plays for",
             Column::Bpm => "Tempo, from the grid",
             Column::Key => "Camelot key",
-            Column::Energy => "How hard it goes, as a rank",
+            Column::Energy => "Use Mixed In Key when available, or choose Booth's analysis below.",
             Column::Genre => "What kind of record it is, as the genre model heard it",
             Column::Stems => "Whether it has stems",
             Column::Quality => "How good its file is, by bitrate and by how it sounds",
@@ -109,6 +113,7 @@ impl Column {
             Column::Order => 48.0,
             Column::Artist => 230.0,
             Column::Title => 360.0,
+            Column::Preview => 210.0,
             Column::Length => 64.0,
             Column::Bpm => 58.0,
             Column::Key => 42.0,
@@ -127,7 +132,10 @@ impl Column {
     /// it said. A tempo cut short is a different tempo, so the ones that hold
     /// a measurement keep the width they were left at.
     fn stretches(self) -> bool {
-        matches!(self, Column::Artist | Column::Title | Column::Genre | Column::Location)
+        matches!(
+            self,
+            Column::Artist | Column::Title | Column::Preview | Column::Genre | Column::Location
+        )
     }
 
     /// The least width a column is still worth reading at, for deciding whether
@@ -141,6 +149,7 @@ impl Column {
         match self {
             Column::Artist | Column::Location => 80.0,
             Column::Title => 110.0,
+            Column::Preview => 96.0,
             Column::Genre => 50.0,
             _ => width,
         }
@@ -150,7 +159,7 @@ impl Column {
     fn shown_at_first(self) -> bool {
         // It says the same of most of a good collection. The list of
         // low-quality files has it whatever is chosen.
-        self != Column::Quality
+        !matches!(self, Column::Quality | Column::Preview)
     }
 }
 
@@ -159,11 +168,12 @@ impl Column {
 /// The artist, the title and the tempo stay whatever happens. The location
 /// goes early because the little of it that fits says nothing, and the whole
 /// of it is in the row's hover text.
-const GIVES_WAY: [Column; 7] = [
+const GIVES_WAY: [Column; 8] = [
     Column::Stems,
     Column::Location,
     Column::Quality,
     Column::Genre,
+    Column::Preview,
     Column::Energy,
     Column::Length,
     Column::Key,
@@ -198,10 +208,34 @@ pub struct Slot {
 #[serde(default)]
 pub struct Layout {
     pub columns: Vec<Slot>,
+    pub energy_scale: EnergyScale,
 }
 
 impl Default for Layout {
     fn default() -> Self {
+        use Column::*;
+        let columns = [
+            Order, Title, Artist, Preview, Bpm, Key, Energy, Genre, Length, Stems, Quality,
+            Location,
+        ]
+        .into_iter()
+        .map(|column| Slot {
+            column,
+            width: match column {
+                Energy => 90.0,
+                Genre => 156.0,
+                _ => column.default_width(),
+            },
+            shown: !matches!(column, Stems | Quality | Location),
+        })
+        .collect();
+        Self { columns, energy_scale: EnergyScale::default() }
+    }
+}
+
+impl Layout {
+    /// The original dense, artist-first layout.
+    pub fn compact() -> Self {
         let columns = Column::ALL
             .iter()
             .map(|&column| Slot {
@@ -210,11 +244,9 @@ impl Default for Layout {
                 shown: column.shown_at_first(),
             })
             .collect();
-        Self { columns }
+        Self { columns, energy_scale: EnergyScale::default() }
     }
-}
 
-impl Layout {
     /// Make a layout read from the settings usable, whatever is in it.
     ///
     /// A file written by an older version knows nothing about a column added
@@ -230,6 +262,17 @@ impl Layout {
     /// it wrote down is what it was showing, not a mistake to be corrected on
     /// the way back in.
     pub fn repair(&mut self) {
+        // Upgrade only the previous factory settings. A hand-resized or
+        // reordered list keeps its widths, density and visible columns.
+        if !self.columns.iter().any(|s| s.column == Column::Preview)
+            && self
+                .columns
+                .iter()
+                .eq(Self::compact().columns.iter().filter(|s| s.column != Column::Preview))
+        {
+            self.columns = Self::default().columns;
+            return;
+        }
         let mut seen = Vec::new();
         self.columns.retain(|slot| match seen.contains(&slot.column) {
             true => false,
@@ -375,11 +418,7 @@ impl Layout {
     /// The same, for the list of low-quality files, which has the column that
     /// says why whether or not the collection does.
     pub fn widths_in_low_quality(&self, total: f32) -> Widths {
-        let mut layout = self.clone();
-        for slot in &mut layout.columns {
-            slot.shown |= slot.column == Column::Quality;
-        }
-        layout.lay_out(total, false, Some(Column::Quality))
+        self.lay_out(total, false, Some(Column::Quality))
     }
 
     /// The same, for a playlist: with its order, where that is turned on.
@@ -391,13 +430,34 @@ impl Layout {
         let mut shown: Vec<(Column, f32)> = self
             .columns
             .iter()
-            .filter(|slot| slot.shown && (in_playlist || slot.column != Column::Order))
+            .filter(|slot| {
+                Some(slot.column) == keep
+                    || (slot.shown && (in_playlist || slot.column != Column::Order))
+            })
             .map(|s| (s.column, s.width))
             .collect();
         if shown.is_empty() {
             return Widths { shown, away: Vec::new() };
         }
         let mut away: Vec<(Column, f32)> = Vec::new();
+        // Give long titles priority in the space between the side panels.
+        // At laptop widths the artist can share a cell with the title.
+        let has = |column| shown.iter().any(|(which, _)| *which == column);
+        if total < 970.0 && has(Column::Preview) && has(Column::Title) && has(Column::Artist) {
+            if let Some(at) = shown.iter().position(|(c, _)| *c == Column::Genre) {
+                away.push(shown.remove(at));
+            }
+            let required: f32 = shown
+                .iter()
+                .filter(|(c, _)| *c != Column::Artist)
+                .map(|(c, w)| c.readable(*w))
+                .sum();
+            if total < 820.0 && total >= required {
+                if let Some(at) = shown.iter().position(|(c, _)| *c == Column::Artist) {
+                    away.push(shown.remove(at));
+                }
+            }
+        }
         for column in GIVES_WAY.into_iter().filter(|column| Some(*column) != keep) {
             let wanted: f32 = shown.iter().map(|(column, width)| column.readable(*width)).sum();
             if wanted <= total || shown.len() == 1 {
@@ -518,6 +578,24 @@ pub struct Widths {
 }
 
 impl Widths {
+    fn stacked_artist(&self) -> bool {
+        self.away.iter().any(|(column, _)| *column == Column::Artist)
+    }
+
+    pub fn previews(&self) -> bool {
+        self.of(Column::Preview).is_some()
+    }
+
+    pub fn row_height(&self) -> f32 {
+        if self.stacked_artist() {
+            41.0
+        } else if self.previews() {
+            33.0
+        } else {
+            19.0
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (Column, f32)> + '_ {
         self.shown.iter().copied()
     }
@@ -532,8 +610,8 @@ impl Widths {
     }
 }
 
-/// How tall one line is.
-pub const ROW_HEIGHT: f32 = 19.0;
+const ART: f32 = 28.0;
+const ART_SPACE: f32 = ART + 10.0;
 /// How far a stem companion is indented.
 const INDENT: f32 = 14.0;
 /// The strip at the front of the first column that holds a kit's arrow.
@@ -571,7 +649,9 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
     // under it get: a header that ran on across the scroll bar's gutter would
     // put its rule and its hit areas a few points past where the row below
     // ends, and the last column's name would answer for a strip of nothing.
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(widths.total(), 18.0), Sense::click());
+    let height = if widths.previews() { 25.0 } else { 18.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(widths.total(), height), Sense::click());
 
     // The boundaries first, so that the pointer belongs to whichever handle it
     // is over rather than to the column name behind it: a drag that sorted the
@@ -629,30 +709,43 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
         // ten-point label is a small thing to hit twice in a row.
         let area = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(width, rect.height()));
         let over = !on_a_grip && pointer.is_some_and(|at| area.contains(at));
-        let on = sort.column == column;
+        let combined = column == Column::Title && widths.stacked_artist();
+        let on = sort.column == column || (combined && sort.column == Column::Artist);
+        let mut lead = if at == 0 { TWISTY } else { 0.0 };
+        if column == Column::Title && widths.previews() && width - lead >= ART_SPACE + MIN_WIDTH {
+            lead += ART_SPACE;
+        }
 
         if over {
             painter.rect_filled(area, 0.0, theme::booth_2());
         }
         if over && response.clicked() {
-            head.sorted = Some(column);
+            let artist = combined && pointer.is_some_and(|p| p.x > x + lead + 34.0);
+            head.sorted = Some(if artist { Column::Artist } else { column });
         }
 
         let color = if on { theme::amber() } else { theme::dim() };
-        let text = match on {
-            true => format!("{} {}", theme::label_text(column.name()), sort.arrow()),
-            false => theme::label_text(column.name()),
+        if over && column == Column::Energy {
+            response.clone().on_hover_text("Click to sort. Right-click to choose Mixed In Key or Booth for the meter and energy searches.");
+        }
+        let mut text = if combined {
+            "Title / Artist".to_string()
+        } else if widths.previews() {
+            if column == Column::Length { "Time" } else { column.name() }.to_string()
+        } else {
+            theme::label_text(column.name())
         };
-        // Over the first column's names rather than over the strip of arrows
-        // in front of them.
-        let lead = if at == 0 { TWISTY } else { 0.0 };
+        if on {
+            text.push(' ');
+            text.push_str(sort.arrow());
+        }
         // Cut at its own column, so that a narrow one's name does not run into
         // the next.
         painter.with_clip_rect(area.intersect(rect)).text(
             egui::pos2(x + lead, rect.center().y),
             egui::Align2::LEFT_CENTER,
             text,
-            theme::sans(theme::LABEL),
+            theme::sans(if widths.previews() { 12.0 } else { theme::LABEL }),
             color,
         );
         x += width;
@@ -706,7 +799,7 @@ fn columns_menu(response: &egui::Response, layout: &mut Layout, widths: &Widths,
             let mut on = slot.shown;
             // Said here because this is where somebody looks for a column that
             // is not there, and a bare tick beside it would be a riddle.
-            let no_room = widths.away.iter().any(|(column, _)| *column == slot.column);
+            let no_room = slot.column != Column::Artist && widths.away.iter().any(|(column, _)| *column == slot.column);
             let name = match no_room {
                 true => format!("{} (no room)", slot.column.name()),
                 false => slot.column.name().to_string(),
@@ -726,6 +819,21 @@ fn columns_menu(response: &egui::Response, layout: &mut Layout, widths: &Widths,
             }
         }
         ui.separator();
+        ui.label(egui::RichText::new("Energy source").color(theme::dim()).size(theme::SMALL));
+        for (scale, name, help) in [
+            (EnergyScale::MixedInKey, "Mixed In Key · 1–10", "Prefer the EnergyLevel tag or Mixed In Key prefix. With neither, double Booth's five-point score."),
+            (EnergyScale::Booth, "Booth · 1–5", "Use Booth's own five-point analysis for the meter, sorting and energy searches."),
+        ] {
+            if ui.radio_value(&mut layout.energy_scale, scale, name).on_hover_text(help).changed() {
+                head.chosen = true;
+            }
+        }
+        ui.separator();
+        if ui.button("Compact layout").on_hover_text("Original artist-first columns with shorter rows.").clicked() {
+            layout.columns = Layout::compact().columns;
+            head.chosen = true;
+            ui.close();
+        }
         if ui
             .button("Reset to default")
             .on_hover_text("Put the columns back to the ones this window opens with.")
@@ -913,6 +1021,9 @@ pub enum Branch {
 /// What the row and its menu need to know that the track does not say.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Menu<'a> {
+    pub cover: Option<egui::TextureId>,
+    pub preview: Option<egui::TextureId>,
+    pub energy_scale: EnergyScale,
     /// Whether the file already sits under the library folder, which decides
     /// whether copying it in is offered at all.
     pub in_library: bool,
@@ -944,12 +1055,14 @@ pub fn row(
     menu: Menu<'_>,
 ) -> Option<Hit> {
     let indented = branch == Branch::Stem;
-    let (rect, response) = ui
-        .allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), widths.row_height()),
+        Sense::click_and_drag(),
+    );
     let response = response.on_hover_text(match track.path.parent() {
         Some(_) => format!(
-            "{}\ndouble-click to hear it, drag it onto a playlist, right-click for the rest",
-            track.path.display()
+            "{}\nEnergy {}\ndouble-click to hear it, drag it onto a playlist, right-click for the rest",
+            track.path.display(),menu.energy_scale.describe(track)
         ),
         None => {
             "double-click to hear it, drag it onto a playlist, right-click for the rest".to_string()
@@ -994,7 +1107,7 @@ pub fn row(
     // folder to look in it is not choosing the folder.
     let fold = matches!(branch, Branch::Closed | Branch::Open).then(|| {
         let open = branch == Branch::Open;
-        let target = Rect::from_min_size(rect.left_top(), Vec2::new(TWISTY, ROW_HEIGHT));
+        let target = Rect::from_min_size(rect.left_top(), Vec2::new(TWISTY, rect.height()));
         let fold = ui.interact(target, ui.id().with(("fold", track.id)), Sense::click());
         let what = if open { "Hide" } else { "Show" };
         fold.widget_info(|| {
@@ -1011,7 +1124,13 @@ pub fn row(
 
     let hovered = response.hovered() || fold.as_ref().is_some_and(|fold| fold.hovered());
     if selected {
-        painter.rect_filled(rect, 0.0, theme::amber().gamma_multiply(0.14));
+        let tint = if widths.previews() { theme::text() } else { theme::amber() };
+        painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.14));
+        painter.rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
+            0.0,
+            theme::amber(),
+        );
     } else if hovered {
         painter.rect_filled(rect, 0.0, theme::booth_2());
     }
@@ -1019,10 +1138,12 @@ pub fn row(
         let color = if fold.hovered() { theme::amber() } else { theme::dim() };
         twisty(&painter, fold.rect.center(), branch == Branch::Open, color);
     }
-    painter.line_segment(
-        [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
-        egui::Stroke::new(1.0_f32, theme::rule().gamma_multiply(0.55)),
-    );
+    if !widths.previews() {
+        painter.line_segment(
+            [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
+            egui::Stroke::new(1.0_f32, theme::rule().gamma_multiply(0.55)),
+        );
+    }
 
     // A companion is dim, and the whole line is dim rather than only its name:
     // it is one thing that belongs under another, not a track with a long title.
@@ -1051,6 +1172,93 @@ pub fn row(
             Column::Artist if indented => {
                 text(&painter, rect, x, width, &format!("↳ {}", track.artist), ink, false);
             }
+            Column::Title if widths.previews() => {
+                let mut space = 0.0;
+                if width >= ART_SPACE + MIN_WIDTH {
+                    space = ART_SPACE;
+                    if !indented {
+                        let at = Rect::from_center_size(
+                            egui::pos2(x + ART * 0.5, rect.center().y),
+                            Vec2::splat(ART),
+                        );
+                        if let Some(cover) = menu.cover {
+                            egui::Image::new((cover, at.size())).corner_radius(3).paint_at(ui, at);
+                        } else {
+                            painter.rect_filled(at, 3, theme::booth_2());
+                            painter.circle_stroke(
+                                at.center(),
+                                9.0,
+                                egui::Stroke::new(1.0_f32, theme::rule()),
+                            );
+                            painter.circle_filled(at.center(), 3.0, theme::dim());
+                        }
+                    }
+                }
+                let name = written(column, track);
+                let split = if name.ends_with(')') {
+                    name.rfind(" (").unwrap_or(name.len())
+                } else {
+                    name.len()
+                };
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    name[..split].to_string(),
+                    theme::sans(14.0),
+                    ink,
+                );
+                job.append(
+                    &name[split..],
+                    0.0,
+                    egui::TextFormat::simple(theme::sans(theme::BODY), theme::dim()),
+                );
+                job.wrap =
+                    egui::text::TextWrapping::truncate_at_width((width - space - 12.0).max(0.0));
+                let galley = painter.layout_job(job);
+                let mut center = rect.center().y;
+                if widths.stacked_artist() {
+                    center -= 8.0;
+                    text(
+                        &painter,
+                        rect.translate(Vec2::new(0.0, 8.0)),
+                        x + space,
+                        width - space,
+                        &track.artist,
+                        theme::dim(),
+                        false,
+                    );
+                }
+                painter.galley(egui::pos2(x + space, center - galley.size().y * 0.5), galley, ink);
+            }
+            Column::Preview => {
+                if let Some(texture) = menu.preview.filter(|_| width > 16.0) {
+                    let at = Rect::from_min_size(
+                        egui::pos2(x, rect.center().y - 11.0),
+                        Vec2::new(width - 16.0, 22.0),
+                    );
+                    painter.image(
+                        texture,
+                        at,
+                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else if !indented {
+                    text(&painter, rect, x, width, "—", theme::dim(), false);
+                }
+            }
+            Column::Key if !indented => {
+                let color = key_color(&track.key).unwrap_or(ink);
+                text(&painter, rect, x, width, &written(column, track), color, true);
+            }
+            Column::Genre | Column::Length if widths.previews() && !selected => {
+                text(
+                    &painter,
+                    rect,
+                    x,
+                    width,
+                    &written(column, track),
+                    theme::dim(),
+                    column == Column::Length,
+                );
+            }
             Column::Artist | Column::Title | Column::Genre => {
                 text(&painter, rect, x, width, &written(column, track), ink, false);
             }
@@ -1062,7 +1270,7 @@ pub fn row(
             // read for nothing.
             Column::Energy => {
                 if !indented {
-                    meter(&painter, rect, x, track.energy);
+                    meter(&painter, rect, x, width, menu.energy_scale, track, selected);
                 }
             }
             Column::Stems => {
@@ -1227,6 +1435,15 @@ fn context_menu(
 /// that the order is stable rather than whatever the collection happened to be
 /// in.
 pub fn compare(a: &Track, b: &Track, sort: Sort) -> std::cmp::Ordering {
+    compare_with_scale(a, b, sort, EnergyScale::default())
+}
+
+pub fn compare_with_scale(
+    a: &Track,
+    b: &Track,
+    sort: Sort,
+    scale: EnergyScale,
+) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
     let missing = |track: &Track| match sort.column {
@@ -1234,11 +1451,12 @@ pub fn compare(a: &Track, b: &Track, sort: Sort) -> std::cmp::Ordering {
         // itself, and here it is a tie broken by the names.
         Column::Order => false,
         Column::Artist => track.artist.trim().is_empty(),
-        Column::Title => track.title.trim().is_empty(),
+        Column::Title => track.browser_title().trim().is_empty(),
         Column::Length => track.duration_secs <= 0.0,
         Column::Bpm => !track.has_grid || track.bpm <= 0.0,
         Column::Key => track.key.is_empty(),
-        Column::Energy => track.energy == 0,
+        Column::Energy => scale.rating(track).is_none(),
+        Column::Preview => !track.analyzed,
         Column::Genre => track.genre.is_empty(),
         Column::Stems => track.stems.is_empty(),
         Column::Quality => track.quality_rank() == 0,
@@ -1254,14 +1472,15 @@ pub fn compare(a: &Track, b: &Track, sort: Sort) -> std::cmp::Ordering {
     let order = match sort.column {
         Column::Order => Ordering::Equal,
         Column::Artist => text_of(&a.artist).cmp(&text_of(&b.artist)),
-        Column::Title => text_of(&a.title).cmp(&text_of(&b.title)),
+        Column::Title => text_of(a.browser_title()).cmp(&text_of(b.browser_title())),
         Column::Length => a.duration_secs.total_cmp(&b.duration_secs),
         Column::Bpm => a.bpm.total_cmp(&b.bpm),
         // By the wheel's own order — 1A, 1B, 2A — rather than alphabetically,
         // which would put 10A between 1A and 2A and make the column useless for
         // the one thing it is read for.
         Column::Key => wheel(&a.key).cmp(&wheel(&b.key)),
-        Column::Energy => a.energy.cmp(&b.energy),
+        Column::Energy => scale.rating(a).cmp(&scale.rating(b)),
+        Column::Preview => Ordering::Equal,
         Column::Genre => text_of(&a.genre).cmp(&text_of(&b.genre)),
         Column::Stems => a.stems.is_complete().cmp(&b.stems.is_complete()),
         Column::Quality => a.quality_rank().cmp(&b.quality_rank()),
@@ -1277,7 +1496,7 @@ pub fn compare(a: &Track, b: &Track, sort: Sort) -> std::cmp::Ordering {
 fn names(a: &Track, b: &Track) -> std::cmp::Ordering {
     text_of(&a.artist)
         .cmp(&text_of(&b.artist))
-        .then_with(|| text_of(&a.title).cmp(&text_of(&b.title)))
+        .then_with(|| text_of(a.browser_title()).cmp(&text_of(b.browser_title())))
 }
 
 /// Case-insensitively, because a crate sorted with the capitals first is not
@@ -1296,7 +1515,19 @@ fn wheel(key: &str) -> u32 {
         'B' => 1,
         _ => 2,
     };
-    number * 4 + side
+    number.saturating_mul(4).saturating_add(side)
+}
+
+/// Relative major and minor keys share a hue. The letter and number
+/// remain visible even when neighbouring colours are hard to distinguish.
+fn key_color(key: &str) -> Option<Color32> {
+    let position = wheel(key);
+    if position % 4 > 1 || !(1..=12).contains(&(position / 4)) {
+        return None;
+    }
+    let hue = ((position / 4 - 1) as f32 / 12.0 + 0.985).fract();
+    let (s, v) = if theme::is_light() { (0.85, 0.51) } else { (0.47, 1.0) };
+    Some(egui::ecolor::Hsva::new(hue, s, v, 1.0).into())
 }
 
 /// The file a row plays from.
@@ -1331,13 +1562,15 @@ fn written(column: Column, track: &Track) -> String {
     let or_dash = |has: bool, text: String| if has { text } else { "—".to_string() };
     match column {
         Column::Artist => track.artist.clone(),
-        Column::Title => track.display_title(),
+        Column::Title => format!("{}{}", track.browser_title(), track.role.suffix()),
         Column::Length => or_dash(track.duration_secs > 0.0, track.duration_text()),
         Column::Bpm => or_dash(track.has_grid, format!("{:.2}", track.bpm)),
         Column::Key => or_dash(!track.key.is_empty(), track.key.clone()),
         Column::Genre => or_dash(!track.genre.is_empty(), track.genre.clone()),
         Column::Quality => track.quality_text(),
-        Column::Order | Column::Energy | Column::Stems | Column::Location => String::new(),
+        Column::Order | Column::Energy | Column::Stems | Column::Location | Column::Preview => {
+            String::new()
+        }
     }
 }
 
@@ -1348,10 +1581,16 @@ fn written(column: Column, track: &Track) -> String {
 pub fn fitting<'a>(
     ui: &Ui,
     column: Column,
-    first: bool,
+    widths: &Widths,
     tracks: impl Iterator<Item = &'a Track>,
 ) -> f32 {
-    if matches!(column, Column::Order | Column::Energy | Column::Stems | Column::Location) {
+    if column == Column::Energy && widths.previews() {
+        return 90.0;
+    }
+    if matches!(
+        column,
+        Column::Order | Column::Energy | Column::Stems | Column::Location | Column::Preview
+    ) {
         return column.default_width();
     }
     // Only the ones with the most letters are measured. Letters differ in
@@ -1360,7 +1599,9 @@ pub fn fitting<'a>(
     let mut longest: Vec<String> = tracks.map(|track| written(column, track)).collect();
     longest.sort_by_cached_key(|text| std::cmp::Reverse(text.chars().count()));
     longest.truncate(50);
+    let artwork = widths.previews() && column == Column::Title;
     let font = match column.stretches() {
+        true if artwork => theme::sans(14.0),
         true => theme::sans(theme::BODY),
         false => theme::mono(theme::SMALL),
     };
@@ -1370,7 +1611,11 @@ pub fn fitting<'a>(
         .fold(0.0, f32::max);
     // The gap `text` leaves before the next column, and a point so that
     // rounding does not shave the last letter.
-    let wide = widest + 9.0 + if first { TWISTY } else { 0.0 };
+    let first = widths.iter().next().is_some_and(|(first, _)| first == column);
+    let wide = widest
+        + 9.0
+        + if first { TWISTY } else { 0.0 }
+        + if artwork { ART_SPACE + 4.0 } else { 0.0 };
     match column.stretches() {
         true => wide.max(MIN_WIDTH),
         false => wide.max(column.default_width()),
@@ -1387,9 +1632,13 @@ fn text(
     numeric: bool,
 ) {
     let font = if numeric { theme::mono(theme::SMALL) } else { theme::sans(theme::BODY) };
-    // Clipped rather than wrapped or shortened with an ellipsis: a row is one
-    // line tall, and a truncation mark costs two characters of the name.
-    let galley = painter.layout_no_wrap(content.to_string(), font, color);
+    let galley = if numeric {
+        painter.layout_no_wrap(content.to_string(), font, color)
+    } else {
+        let mut job = egui::text::LayoutJob::simple_singleline(content.to_string(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((width - 10.0).max(0.0));
+        painter.layout_job(job)
+    };
     let clip =
         Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(width - 8.0, rect.height()));
     painter.with_clip_rect(clip.intersect(rect)).galley(
@@ -1399,16 +1648,40 @@ fn text(
     );
 }
 
-/// Five blocks, filled to the track's energy.
-fn meter(painter: &egui::Painter, rect: Rect, x: f32, energy: u8) {
-    for step in 0..5u8 {
-        let block = Rect::from_min_size(
-            egui::pos2(x + step as f32 * 7.0, rect.center().y - 4.5),
-            Vec2::new(5.0, 9.0),
-        );
-        let filled = step < energy;
-        painter.rect_filled(block, 0.0, if filled { theme::amber() } else { theme::rule() });
+/// Five or ten steps. As a column narrows, protect the number first.
+fn meter(
+    painter: &egui::Painter,
+    rect: Rect,
+    x: f32,
+    width: f32,
+    scale: EnergyScale,
+    track: &Track,
+    selected: bool,
+) {
+    let Some(level) = scale.rating(track) else {
+        return text(painter, rect, x, width, "—", theme::dim(), true);
+    };
+    let steps = scale.steps();
+    let span = (width - 28.0).min(58.0);
+    let mut number = x;
+    if span >= f32::from(steps) * 3.0 {
+        let middle = if steps == 10 && span >= 44.0 { 2.0 } else { 0.0 };
+        let pitch = (span - middle) / f32::from(steps);
+        let gap = if pitch >= 5.0 { 2.0 } else { 1.0 };
+        for i in 0..steps {
+            let block = Rect::from_min_size(
+                egui::pos2(
+                    x + f32::from(i) * pitch + if i >= 5 { middle } else { 0.0 },
+                    rect.center().y - 5.0,
+                ),
+                Vec2::new(pitch - gap, 10.0),
+            );
+            painter.rect_filled(block, 1.0, if i < level { theme::amber() } else { theme::rule() });
+        }
+        number += span + 4.0;
     }
+    let ink = if selected { theme::amber() } else { theme::text() };
+    text(painter, rect, number, width - (number - x), &level.to_string(), ink, true);
 }
 
 /// The arrow on a record with stems: pointing at the record while they are
@@ -1453,22 +1726,47 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn a_custom_list_stays_compact_and_an_untouched_list_gets_previews() {
+        let mut old = Layout::compact();
+        old.columns.retain(|s| s.column != Column::Preview);
+        let mut custom = old.clone();
+        custom.set(Column::Title, 389.0);
+        old.repair();
+        assert_eq!(old, Layout::default());
+        custom.repair();
+        assert!(!custom.widths(1200.0).previews());
+        assert_eq!(custom.columns.iter().find(|s| s.column == Column::Title).unwrap().width, 389.0);
+        assert!(old.widths_in_missing(488.0).of(Column::Location).is_some());
+        assert!(old.widths(488.0).of(Column::Energy).is_some());
+        assert!(old.widths(488.0).stacked_artist());
+        assert!(!old.widths(450.0).previews());
+    }
+
+    #[test]
     fn the_columns_fill_the_list_and_no_more() {
         // Whatever the window is, the header and the rows cover it exactly:
         // short of it leaves a strip of nothing on the right that the header
         // rule runs across anyway, and over it puts a column half off the
         // edge with no way to reach the rest of it.
         let layout = Layout::default();
-        for total in [1400.0f32, 1072.0, 700.0] {
+        for total in [1400.0f32, 1072.0, 880.0, 700.0] {
             let widths = layout.widths(total);
             assert!(
                 (widths.total() - total).abs() < 0.01,
                 "{total} wide came out {}",
                 widths.total()
             );
-            // Every one but a playlist's order, which the collection has none
-            // of, and the quality, which is off until it is asked for.
-            assert_eq!(widths.iter().count(), Column::ALL.len() - 2, "a column went missing");
+            use Column::*;
+            let mut columns = vec![Title, Artist, Preview, Bpm, Key, Energy, Genre, Length];
+            if total < 970.0 {
+                columns.retain(|c| *c != Genre);
+            }
+            if total < 820.0 {
+                columns.retain(|c| *c != Artist);
+            }
+            assert_eq!(widths.iter().map(|(c, _)| c).collect::<Vec<_>>(), columns);
+            assert_eq!(widths.of(Energy), Some(90.0));
+            assert!(widths.row_height() > Layout::compact().widths(total).row_height());
         }
     }
 
@@ -1476,7 +1774,7 @@ mod tests {
     fn a_list_too_narrow_leaves_columns_out_rather_than_cutting_every_name_to_two_letters() {
         // 488 is the list at the narrowest the window goes, with the panels as
         // they open. With everything in it an artist had 36 points.
-        let layout = Layout::default();
+        let layout = Layout::compact();
         let widths = layout.widths(488.0);
         let away: Vec<Column> = widths.away.iter().map(|(column, _)| *column).collect();
         assert_eq!(away, [Column::Stems, Column::Location]);
@@ -1540,7 +1838,7 @@ mod tests {
     fn numbers_keep_their_width_and_names_share_the_rest_in_proportion() {
         // 830 is what the window opens with. Every column used to be scaled
         // there, which cut a tempo to "128." while the location had room.
-        let layout = Layout::default();
+        let layout = Layout::compact();
         for total in [650.0, 830.0, 2000.0] {
             let widths = layout.widths(total);
             for column in NUMBERS {
@@ -1570,7 +1868,7 @@ mod tests {
 
     #[test]
     fn a_name_is_not_squeezed_under_its_narrowest_while_another_has_room() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         layout.set(Column::Genre, 40.0);
         let widths = layout.widths(650.0);
         assert!(near(widths.of(Column::Genre), Some(MIN_WIDTH)));
@@ -1590,16 +1888,16 @@ mod tests {
 
     #[test]
     fn a_column_turned_off_takes_its_width_with_it() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         layout.toggle(Column::Location);
         let widths = layout.widths(1072.0);
         assert_eq!(widths.of(Column::Location), None, "a hidden column was still laid out");
-        assert_eq!(widths.iter().count(), Column::ALL.len() - 3);
+        assert_eq!(widths.iter().count(), Column::ALL.len() - 4);
         assert!((widths.total() - 1072.0).abs() < 0.01, "the row stopped filling the window");
 
         // And comes back where it was, at the width it had.
         layout.toggle(Column::Location);
-        assert_eq!(layout.widths(1072.0).iter().count(), Column::ALL.len() - 2);
+        assert_eq!(layout.widths(1072.0).iter().count(), Column::ALL.len() - 3);
     }
 
     #[test]
@@ -1639,7 +1937,7 @@ mod tests {
         // The pair keeps its total, so the columns to the right of the one
         // being dragged stay where they are — otherwise widening the artist
         // column would slide the whole row along under the pointer.
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         let before = layout.widths(1072.0);
         let artist = before.of(Column::Artist).unwrap();
         let title = before.of(Column::Title).unwrap();
@@ -1658,7 +1956,7 @@ mod tests {
         // width written straight into the settings gets scaled again on the
         // next frame, and the boundary walks the wrong way while the pointer
         // pulls it the right way. Pulled sixty points, it went eleven back.
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         let narrow = 780.0;
         let before = layout.widths(narrow);
         let artist = before.of(Column::Artist).unwrap();
@@ -1687,7 +1985,7 @@ mod tests {
     fn a_title_beside_a_number_grows_by_what_the_names_after_it_can_spare() {
         // The length is what is next to it, and giving up its own width was
         // all it could do: twenty-odd points, and then the boundary stuck.
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         let start = layout.widths(1072.0);
         let spare = |column| start.of(column).unwrap() - MIN_WIDTH;
         let title = start.of(Column::Title).unwrap();
@@ -1717,7 +2015,7 @@ mod tests {
 
     #[test]
     fn a_column_dragged_shut_stops_at_its_narrowest() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         let start = layout.widths(1072.0);
         assert!(layout.drag_edge(&start, 0, -5000.0));
         let after = layout.widths(1072.0);
@@ -1727,7 +2025,7 @@ mod tests {
 
     #[test]
     fn with_no_names_to_its_right_a_boundary_takes_from_the_numbers() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         layout.toggle(Column::Genre);
         layout.toggle(Column::Location);
         let start = layout.widths(1072.0);
@@ -1738,7 +2036,7 @@ mod tests {
 
     #[test]
     fn settings_from_before_there_was_a_length_get_it_after_the_title_and_whole_numbers() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::compact();
         layout.columns.retain(|slot| slot.column != Column::Length);
         layout.set(Column::Bpm, 39.5);
         layout.set(Column::Title, 250.0);
@@ -1792,8 +2090,8 @@ mod tests {
         // The menu that turns them back on is on the header, and a header with
         // no columns in it has nothing to right-click.
         let mut layout = Layout::default();
-        for column in Column::ALL {
-            layout.toggle(column);
+        for slot in layout.columns.clone().into_iter().filter(|slot| slot.shown) {
+            layout.toggle(slot.column);
         }
         let left: Vec<Column> =
             layout.columns.iter().filter(|s| s.shown).map(|s| s.column).collect();
@@ -1840,6 +2138,26 @@ mod tests {
     fn order(mut tracks: Vec<Track>, sort: Sort) -> Vec<String> {
         tracks.sort_by(|a, b| compare(a, b, sort));
         tracks.into_iter().map(|t| t.title).collect()
+    }
+
+    #[test]
+    fn energy_sort_uses_the_displayed_scale_and_keeps_unknowns_last() {
+        let mut tagged = track(1, "a", "1A - 123 - 7 - One", 123.0, "1A");
+        tagged.energy = 1;
+        let mut fallback = track(2, "b", "Two", 120.0, "2A");
+        fallback.energy = 3;
+        let mut unknown = track(3, "c", "Three", 0.0, "");
+        unknown.energy = 0;
+        let mut tracks = [unknown, fallback, tagged];
+        let by_energy = Sort::default().clicked(Column::Energy);
+        for (sort, scale, expected) in [
+            (by_energy, EnergyScale::MixedInKey, [1, 2, 3]),
+            (by_energy.clicked(Column::Energy), EnergyScale::MixedInKey, [2, 1, 3]),
+            (by_energy, EnergyScale::Booth, [2, 1, 3]),
+        ] {
+            tracks.sort_by(|a, b| compare_with_scale(a, b, sort, scale));
+            assert_eq!(tracks.each_ref().map(|t| t.id), expected);
+        }
     }
 
     #[test]

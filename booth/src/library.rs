@@ -1167,7 +1167,71 @@ impl Bring {
     }
 }
 
+/// A column uses one scale throughout, including when only some tracks
+/// carry a Mixed In Key rating. The original five-point rank stays intact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnergyScale {
+    #[default]
+    MixedInKey,
+    Booth,
+}
+
+impl EnergyScale {
+    pub fn steps(self) -> u8 {
+        match self {
+            Self::MixedInKey => 10,
+            Self::Booth => 5,
+        }
+    }
+
+    pub fn rating(self, track: &Track) -> Option<u8> {
+        if self == Self::MixedInKey {
+            if let Some(level) = track.mixed_in_key_energy() {
+                return Some(level);
+            }
+        }
+        (1..=5).contains(&track.energy).then(|| track.energy * (self.steps() / 5))
+    }
+
+    pub fn describe(self, track: &Track) -> String {
+        if self == Self::MixedInKey {
+            if let Some(level) = track.mixed_in_key_energy() {
+                if (1..=5).contains(&track.energy) {
+                    return format!("{level}/10 · Mixed In Key · Booth {}/5", track.energy);
+                }
+                return format!("{level}/10 · Mixed In Key");
+            }
+        }
+        match self.rating(track) {
+            None => "not measured".to_string(),
+            Some(n) if self == Self::Booth => format!("{n}/5 · Booth · {:.3}", track.intensity),
+            Some(n) => format!("{n}/10 · Booth {}/5", track.energy),
+        }
+    }
+}
+
 impl Track {
+    /// All sources are in memory, even for a playlist on an unplugged drive.
+    /// A browser or an energy sort must never open an audio file.
+    pub fn mixed_in_key_energy(&self) -> Option<u8> {
+        use booth_cli::analysis::key::Key;
+        let file = self.file_said.as_deref().filter(|f| f.path == self.path);
+        file.and_then(|f| f.energy_level)
+            .filter(|n| (1..=10).contains(n))
+            .or_else(|| file.and_then(|f| Key::mixed_in_key_energy(&f.title)))
+            .or_else(|| Key::mixed_in_key_energy(&self.title))
+            .or_else(|| Key::mixed_in_key_energy(self.path.file_stem()?.to_str()?))
+    }
+
+    /// The browser already has columns for key, tempo and energy. Keep the
+    /// exact title for editing, tag comparisons and export.
+    pub fn browser_title(&self) -> &str {
+        booth_cli::analysis::key::Key::mixed_in_key(&self.title)
+            .map(|(_, name)| name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.title)
+    }
+
     /// How much is known about this track, for choosing between copies of the
     /// same recording.
     ///

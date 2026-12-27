@@ -66,6 +66,7 @@ fn metadata() -> Metadata {
         acoustid: Some("acoust-id".into()),
         remixer: None,
         key: None,
+        energy_level: None,
     }
 }
 
@@ -609,6 +610,35 @@ fn the_key_is_mixed_in_keys_before_the_key_fields() {
     tag.set_vorbis("INITIALKEY", vec!["12m"]);
     tag.save().unwrap();
     assert_eq!(key(&flac).as_deref(), Some("7A"));
+}
+
+#[test]
+fn mixed_in_key_energy_survives_tag_reads_and_unrelated_writes() {
+    let dir = Scratch::new("energy-read");
+    let mp3 = dir.track(Codec::Mp3);
+    let mut tag = id3::Tag::new();
+    id3::TagLike::add_frame(
+        &mut tag,
+        id3::frame::ExtendedText { description: "EnergyLevel".into(), value: " 7 ".into() },
+    );
+    tag.write_to_path(&mp3, id3::Version::Id3v24).unwrap();
+    let read = |p: &std::path::Path| booth_cli::tag::read_metadata(p).unwrap().energy_level;
+    assert_eq!(read(&mp3), Some(7));
+    write_tags(
+        &mp3,
+        &Metadata { energy_level: Some(9), ..metadata() },
+        OnExisting::Overwrite,
+        None,
+    )
+    .unwrap();
+    assert_eq!(read(&mp3), Some(7));
+    let flac = dir.track(Codec::Flac);
+    let mut tag = metaflac::Tag::read_from_path(&flac).unwrap();
+    for (value, expected) in [("10", Some(10)), ("0", None), ("11", None), ("3.5", None)] {
+        tag.set_vorbis("ENERGYLEVEL", vec![value]);
+        tag.save().unwrap();
+        assert_eq!(read(&flac), expected);
+    }
 }
 
 #[test]

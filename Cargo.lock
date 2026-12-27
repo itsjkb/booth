@@ -733,6 +733,7 @@ dependencies = [
  "cpal",
  "eframe",
  "egui_kittest",
+ "image",
  "libc",
  "metaflac",
  "rayon",
@@ -2266,6 +2267,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

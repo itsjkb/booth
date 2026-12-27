@@ -34,6 +34,7 @@ mod find;
 mod guide;
 mod inbox;
 mod performance;
+mod preview;
 mod quality;
 mod returned;
 mod rulesets;
@@ -667,6 +668,7 @@ pub struct App {
     /// Looks at the files of the rows on screen for tags changed elsewhere.
     /// See `said.rs`.
     watcher: crate::said::Watcher,
+    previews: preview::Previews,
     /// Since when something about the files has been learned and not saved.
     learned: Option<std::time::Instant>,
     /// Writes the collection off the painting thread. See `saving.rs`.
@@ -1675,6 +1677,7 @@ impl App {
             tag_update: None,
             tag_update_run: 0,
             watcher: crate::said::Watcher::new(),
+            previews: preview::Previews::default(),
             learned: None,
             saver: crate::saving::Saver::new(library_path, seen),
             save_wanted: false,
@@ -1765,8 +1768,16 @@ impl App {
             cc.egui_ctx.style_mut(|style| style.animation_time = 0.0);
         }
         #[cfg(feature = "screenshot")]
+        if let Ok(name) = std::env::var("BOOTH_OPEN_PLAYLIST") {
+            app.open_playlist(&name);
+        }
+        #[cfg(feature = "screenshot")]
         if std::env::var_os("BOOTH_SELECT_FIRST").is_some() {
             app.selected = app.library.tracks.first().map(|t| t.id);
+            if let Some(track) = app.library.tracks.first() {
+                app.waveform = crate::library::cached_waveform(track.id, &track.sources())
+                    .map(|bands| (track.id, bands));
+            }
         }
         // Every kit open, since a picture of the list cannot click an arrow.
         #[cfg(feature = "screenshot")]
@@ -2299,6 +2310,11 @@ impl App {
     fn rebuild(&mut self) {
         let started = std::time::Instant::now();
         self.query = Query::parse(&self.text);
+        self.query.energy_scale = self.config.columns.energy_scale;
+        let needs_energy = self.query.energy_scale == crate::library::EnergyScale::MixedInKey
+            && (self.sort_in_view().column == rows::Column::Energy
+                || self.query.terms.iter().any(|term| matches!(term.test, query::Test::Energy(_))));
+        self.watcher.index_energy(&self.library.tracks, needs_energy);
         self.match_gone();
 
         // Asking for the copies is asking to see them.
@@ -2378,7 +2394,9 @@ impl App {
                     in_view.reverse();
                 }
             }
-            _ => in_view.sort_by(|a, b| rows::compare(a, b, sort)),
+            _ => in_view.sort_by(|a, b| {
+                rows::compare_with_scale(a, b, sort, self.config.columns.energy_scale)
+            }),
         }
 
         // The companions come after the query rather than through it: an
@@ -5790,6 +5808,7 @@ impl App {
                     // which is exactly what a player can also change.
                     self.prep_changed(analyzed.id);
                     let of = [analyzed.path.clone()];
+                    self.previews.forget(analyzed.id);
                     if let Err(e) =
                         crate::library::cache_waveform(analyzed.id, &of, &analyzed.bands)
                     {
@@ -5876,6 +5895,7 @@ impl App {
                     changed = true;
                 }
                 Update::Drawn { id, sources, bands } => {
+                    self.previews.forget(id);
                     if let Err(e) = crate::library::cache_waveform(id, &sources, &bands) {
                         self.note(format!("could not cache the waveform: {e}"), theme::dim());
                     }
@@ -8556,6 +8576,8 @@ impl App {
                             if self.query.has_errors() { theme::alert() } else { theme::dim() };
                         let shown = if self.query.has_errors() {
                             "unknown term".to_string()
+                        } else if self.watcher.indexing_energy() {
+                            "Reading energy…".to_string()
                         } else {
                             format!(
                                 "{} showing",
@@ -9156,7 +9178,7 @@ impl App {
         // every frame, whether or not anything had changed.
         egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, false]).show_rows(
             ui,
-            rows::ROW_HEIGHT,
+            widths.row_height(),
             self.rows.len(),
             |ui, showing| self.rows_table(ui, &widths, showing),
         );
@@ -9549,7 +9571,11 @@ impl App {
             _ => self.config.columns.widths(total),
         };
         let sort = self.sort_in_view();
+        let previous_scale = self.config.columns.energy_scale;
         let head = rows::header_row(ui, &mut self.config.columns, &widths, sort);
+        if previous_scale != self.config.columns.energy_scale {
+            self.pending_rebuild = true;
+        }
 
         if head.resized {
             self.layout_moved = true;
@@ -9560,7 +9586,7 @@ impl App {
             let listed = self.rows.iter().filter_map(|row| row.track(&self.library));
             // Half the list at most, or one title with everything in it would
             // push the columns after it down to nothing.
-            let wide = rows::fitting(ui, column, at == 0, listed).min(total / 2.0);
+            let wide = rows::fitting(ui, column, &widths, listed).min(total / 2.0);
             self.layout_moved |= self.config.columns.drag_edge(&widths, at, wide - width);
         }
         // One click with one answer, unlike a drag: written now rather than
@@ -9639,7 +9665,15 @@ impl App {
             if !line.indented() && fact.is_some() && known.is_some() && fact != known {
                 doubted = true;
             }
+            let (cover, preview) = if widths.previews() && !line.indented() {
+                self.previews.get(ui.ctx(), track)
+            } else {
+                (None, None)
+            };
             let menu = rows::Menu {
+                cover,
+                preview,
+                energy_scale: self.config.columns.energy_scale,
                 gone: fact.or(known).unwrap_or(false),
                 // Unknown for a frame or two, the first time a row is drawn;
                 // nothing is offered to be copied in until it is known.
@@ -9892,19 +9926,8 @@ impl App {
                 },
                 !track.genre.is_empty(),
             );
-            // The rank and the number it is a rank of, because five bars cannot
-            // say whether a track sat just under a threshold or nowhere near
-            // one — and a meter nobody can argue with is a meter nobody can
-            // correct.
-            measurement(
-                ui,
-                "energy",
-                &match track.energy {
-                    0 => "not measured".to_string(),
-                    rank => format!("{rank}/5 · {:.3}", track.intensity),
-                },
-                track.energy > 0,
-            );
+            let scale = self.config.columns.energy_scale;
+            measurement(ui, "energy", &scale.describe(&track), scale.rating(&track).is_some());
             measurement(ui, "phrase", &track.phrases.len().to_string(), !track.phrases.is_empty());
             measurement(ui, "cues", &track.cues.len().to_string(), !track.cues.is_empty());
             measurement(
@@ -21803,7 +21826,7 @@ mod tests {
                     .build_ui_state(|ui, app: &mut App| app.browser(ui), app);
                 harness.run();
                 let texts = painted(&harness);
-                assert!(texts.iter().any(|(t, _)| t == "GENRE"), "no genre column: {texts:?}");
+                assert!(texts.iter().any(|(t, _)| t == "Genre"), "no genre column: {texts:?}");
                 // On the track's own row, beside its artist: the inspector
                 // shows the genre too, and it is not the list.
                 let (_, artist) = texts.iter().find(|(t, _)| t == "Peverelist").expect("no row");
@@ -26707,16 +26730,17 @@ mod tests {
             app.library.get_mut(id).unwrap().artist = "Peverelist".into();
             app.rebuild();
 
-            let mut harness = Harness::new_ui_state(
-                |ui, app: &mut App| {
-                    app.browser(ui);
-                    // As the window does at the end of a frame: what a drag
-                    // changed is written once the pointer comes up.
-                    let ctx = ui.ctx().clone();
-                    app.save_layout(&ctx);
-                },
-                app,
-            );
+            let mut harness =
+                Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(
+                    |ui, app: &mut App| {
+                        app.browser(ui);
+                        // As the window does at the end of a frame: what a drag
+                        // changed is written once the pointer comes up.
+                        let ctx = ui.ctx().clone();
+                        app.save_layout(&ctx);
+                    },
+                    app,
+                );
             harness.run();
 
             // The header is exactly as wide as the columns, so where the
@@ -26724,9 +26748,9 @@ mod tests {
             // out — no guessing at a scroll bar's width.
             let header = harness.get_by_label("columns").rect();
             let widths = harness.state().config.columns.widths(header.width());
-            let artist = widths.of(rows::Column::Artist).unwrap();
             let title = widths.of(rows::Column::Title).unwrap();
-            let edge = egui::pos2(header.left() + artist, header.center().y);
+            let artist = widths.of(rows::Column::Artist).unwrap();
+            let edge = egui::pos2(header.left() + title, header.center().y);
 
             harness.event(egui::Event::PointerMoved(edge));
             harness.run();
@@ -26753,12 +26777,12 @@ mod tests {
 
             let after = harness.state().config.columns.widths(header.width());
             assert!(
-                after.of(rows::Column::Artist).unwrap() > artist + 50.0,
-                "the artist column did not follow the drag: {artist} to {:?}",
-                after.of(rows::Column::Artist)
+                after.of(rows::Column::Title).unwrap() > title + 50.0,
+                "the title column did not follow the drag: {title} to {:?}",
+                after.of(rows::Column::Title)
             );
             assert!(
-                after.of(rows::Column::Title).unwrap() < title - 50.0,
+                after.of(rows::Column::Artist).unwrap() < artist - 50.0,
                 "the width came from somewhere other than the column beside it"
             );
             assert!(
@@ -26799,7 +26823,7 @@ mod tests {
             let header = harness.get_by_label("columns").rect();
             let widths = harness.state().config.columns.widths(header.width());
             let title = widths.of(rows::Column::Title).unwrap();
-            let edge = header.left() + widths.of(rows::Column::Artist).unwrap() + title;
+            let edge = header.left() + title;
             let edge = egui::pos2(edge, header.center().y);
             harness.event(egui::Event::PointerMoved(edge));
             harness.run();
@@ -26822,6 +26846,38 @@ mod tests {
         }
 
         #[test]
+        fn changing_the_energy_source_in_the_header_refilters_the_list_and_is_remembered() {
+            let mut app = app("energy-source");
+            let id = app.library.add(std::path::Path::new("/music/nine.flac"));
+            let track = app.library.get_mut(id).unwrap();
+            track.title = "4A - 124 - 9 - Nine".into();
+            track.energy = 3;
+            app.text = "energy:>=7".into();
+            app.rebuild();
+            let mut harness =
+                Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(
+                    |ui, app: &mut App| {
+                        app.browser(ui);
+                        app.flush_requests();
+                    },
+                    app,
+                );
+            harness.run();
+            assert_eq!(harness.state().rows.len(), 1);
+            let at = harness.get_by_label("columns").rect().center();
+            right_click(&mut harness, at);
+            harness.get_by_label("Booth · 1–5").click();
+            harness.run();
+            assert!(harness.state().rows.is_empty());
+            let saved = crate::config::Config::load(&harness.state().config_path);
+            assert_eq!(saved.columns.energy_scale, crate::library::EnergyScale::Booth);
+            right_click(&mut harness, at);
+            harness.get_by_label("Mixed In Key · 1–10").click();
+            harness.run();
+            assert_eq!(harness.state().rows.len(), 1);
+        }
+
+        #[test]
         fn the_header_menu_takes_a_column_away_and_puts_them_all_back() {
             // The way a column is got rid of and the way one is got back. Both
             // live on the header's right-click menu, so a menu that lists only
@@ -26832,7 +26888,9 @@ mod tests {
             app.library.get_mut(id).unwrap().artist = "Peverelist".into();
             app.rebuild();
 
-            let mut harness = Harness::new_ui_state(|ui, app: &mut App| app.browser(ui), app);
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(1200.0, 700.0))
+                .build_ui_state(|ui, app: &mut App| app.browser(ui), app);
             harness.run();
 
             let at = harness.get_by_label("columns").rect().center();
@@ -26846,19 +26904,18 @@ mod tests {
             }
             harness.get_by_label("Reset to default");
 
-            harness.get_by_label(rows::Column::Location.name()).click();
+            harness.get_by_label(rows::Column::Preview.name()).click();
             harness.run();
             harness.run();
             let layout = &harness.state().config.columns;
             assert!(
-                !layout.columns.iter().any(|s| s.column == rows::Column::Location && s.shown),
-                "the location column is still showing"
+                !layout.columns.iter().any(|s| s.column == rows::Column::Preview && s.shown),
+                "the preview column is still showing"
             );
-            // Location off, a playlist's order, which the collection never
-            // lays out, and the quality, which is off until it is asked for.
+            // No order outside playlists. Preview, location, quality and stems are off.
             assert_eq!(
                 harness.state().config.columns.widths(900.0).iter().count(),
-                rows::Column::ALL.len() - 3
+                rows::Column::ALL.len() - 5
             );
 
             right_click(&mut harness, at);
