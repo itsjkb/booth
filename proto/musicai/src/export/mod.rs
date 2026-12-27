@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Writing the files a Pioneer/AlphaTheta player reads off a USB drive.
 //!
 //! A prepared drive holds two things: a database of tracks and playlists, and
@@ -166,6 +167,11 @@ pub fn bends(times: &[u32]) -> bool {
         .any(|(i, at)| (*at as f64 - (times[0] as f64 + period * i as f64)).abs() > ROOM_MS)
 }
 
+/// A position moved along by `ms`, and never to before the start.
+fn later(at_ms: u32, ms: f64) -> u32 {
+    (f64::from(at_ms) + ms).max(0.0).round() as u32
+}
+
 /// The beats of a track, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BeatGrid {
@@ -198,6 +204,15 @@ impl BeatGrid {
             n += 1;
         }
         Self { beats }
+    }
+
+    /// The same beats, every one `ms` later. One that would come before the
+    /// file starts is put at its start: dropped, it would take the count of
+    /// the bar with it.
+    pub fn later_by(&self, ms: f64) -> Self {
+        let beats =
+            self.beats.iter().map(|beat| Beat { time_ms: later(beat.time_ms, ms), ..*beat });
+        Self { beats: beats.collect() }
     }
 
     /// Whether this grid bends: whether it says anything a tempo and a
@@ -348,6 +363,34 @@ pub struct Prep {
 }
 
 impl Prep {
+    /// The same positions on a file whose sound comes `ms` later. They are
+    /// counted on the file they are handed over with, and what goes on a drive
+    /// is not always that one: a stem of it and an mp3 made of it for an older
+    /// player each start in their own time.
+    pub fn later_by(&self, ms: f64) -> Self {
+        let bar = self.bpm.filter(|bpm| *bpm > 0.0).map(|bpm| 240_000.0 / bpm);
+        Self {
+            cues: self.cues.iter().map(|cue| cue.later_by(ms)).collect(),
+            parts: self
+                .parts
+                .iter()
+                .map(|part| Part {
+                    start_ms: later(part.start_ms, ms),
+                    end_ms: later(part.end_ms, ms),
+                    kind: part.kind.clone(),
+                })
+                .collect(),
+            beat_ms: self.beat_ms.iter().map(|beat| later(*beat, ms)).collect(),
+            // Any downbeat of an even grid says the same, so one that would
+            // come before the start is the next one along.
+            downbeat_ms: self.downbeat_ms.map(|at| match bar {
+                Some(bar) => (f64::from(at) + ms).rem_euclid(bar).round() as u32,
+                None => later(at, ms),
+            }),
+            ..self.clone()
+        }
+    }
+
     /// Whether there is anything here worth preferring to a measurement.
     pub fn is_empty(&self) -> bool {
         self.cues.is_empty()
@@ -441,6 +484,15 @@ impl Cue {
     pub fn with_color(mut self, r: u8, g: u8, b: u8) -> Self {
         self.color = Some(Rgb { r, g, b });
         self
+    }
+
+    /// The same cue `ms` later, with the end of its loop.
+    pub fn later_by(&self, ms: f64) -> Self {
+        let kind = match self.kind {
+            CueKind::Point => CueKind::Point,
+            CueKind::Loop { end_ms } => CueKind::Loop { end_ms: later(end_ms, ms) },
+        };
+        Self { kind, time_ms: later(self.time_ms, ms), ..self.clone() }
     }
 
     pub fn looping(mut self, end_ms: u32) -> Self {

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use booth_cli::analysis;
-use booth_cli::audio::decode::decode_file;
+use booth_cli::audio::decode::{as_played, decode_file, lead_in, on_clock_of};
 use booth_cli::cli::{ExportArgs, InputArgs, StemsArgs};
 use booth_cli::report::{Event, Reporter};
 use booth_cli::stems::{Backend, Stem};
@@ -130,10 +130,12 @@ pub enum Job {
         /// Summed when there is more than one, which is what an instrumental
         /// is: the separator writes parts, never a mix of some of them.
         sources: Vec<PathBuf>,
+        /// The record they are, or are parts of: whose time they are played in.
+        record: PathBuf,
     },
     /// Measure how loud each stem is across a track, for colouring its
     /// waveform by what is playing rather than by frequency.
-    StemEnvelopes { id: u32, kit: StemKit },
+    StemEnvelopes { id: u32, kit: StemKit, record: PathBuf },
     /// Read the collection's files back and say where they and the collection
     /// have come apart. `deep` reads every byte; without it, a stat and a tag
     /// read per file.
@@ -623,6 +625,8 @@ pub struct Drawable {
     /// Summed when there is more than one, which is what an instrumental is. A
     /// companion's own files, so the picture is of what will play.
     pub sources: Vec<PathBuf>,
+    /// The record it is, or is a part of: whose time it is counted in.
+    pub record: PathBuf,
 }
 
 /// A track to read the words off: the record, and the vocal stem that says
@@ -1216,11 +1220,11 @@ pub fn analyze_file(
     genre: Option<&booth_cli::analysis::style::Classifier>,
     kept: Option<booth_cli::analysis::tempo::Genre>,
 ) -> anyhow::Result<Analyzed> {
-    let audio = decode_file(path)?;
+    let audio = as_played(path)?;
     let waveform = booth_cli::export::waveform::analyze(&audio);
     // A stem that will not decode costs the track what it would have added,
     // and nothing else: the mix is read as it always was.
-    let drum_bands = drums.and_then(|drums| match decode_file(drums) {
+    let drum_bands = drums.and_then(|drums| match on_clock_of(path, drums) {
         Ok(stem) => Some(booth_cli::export::waveform::analyze(&stem).band_detail),
         Err(e) => {
             crate::warn!("#{id}: reading the breaks without its drum stem: {e:#}");
@@ -1510,10 +1514,10 @@ fn identify(tracks: &[(u32, PathBuf)], key: &str, reporter: &Channel) -> anyhow:
 /// Measured from the rendered files rather than inferred from the mix, which is
 /// the whole point: a band split can say where the bass is, and only a
 /// separation can say where the voice is.
-pub fn stem_envelopes(kit: &StemKit) -> anyhow::Result<crate::wave::StemEnvelopes> {
+pub fn stem_envelopes(kit: &StemKit, record: &Path) -> anyhow::Result<crate::wave::StemEnvelopes> {
     let measure = |path: Option<&PathBuf>| -> anyhow::Result<Vec<u8>> {
         let Some(path) = path else { return Ok(Vec::new()) };
-        let audio = decode_file(path)?;
+        let audio = on_clock_of(record, path)?;
         let waveform = booth_cli::export::waveform::analyze(&audio);
         // The three band bytes of each column, collapsed to how much is there:
         // for colouring, what matters is which stem is loudest, not what it is
@@ -1619,7 +1623,7 @@ fn just_rendered(
 /// separation that rendered fine should not be reported as having failed
 /// because the picture of it could not be made.
 fn draw_one(row: &Drawable, reporter: &Channel) {
-    match decode_sum(&row.sources) {
+    match decode_sum(&row.sources, &row.record) {
         Ok(audio) => {
             let bands = booth_cli::export::waveform::analyze(&audio).band_detail;
             crate::debug!(
@@ -1648,7 +1652,7 @@ fn draw(rows: &[Drawable], reporter: &Channel) -> anyhow::Result<()> {
 /// interleaved and rate-matched for playback; the waveform wants an [`Audio`]
 /// to measure. Same rule either way: an instrumental is its melody and its
 /// drums added together, and nothing else is more than one file.
-fn decode_sum(sources: &[PathBuf]) -> anyhow::Result<booth_cli::audio::Audio> {
+fn decode_sum(sources: &[PathBuf], record: &Path) -> anyhow::Result<booth_cli::audio::Audio> {
     let first = sources.first().ok_or_else(|| anyhow::anyhow!("nothing to draw"))?;
     let mut audio = decode_file(first)?;
     for path in &sources[1..] {
@@ -1656,14 +1660,17 @@ fn decode_sum(sources: &[PathBuf]) -> anyhow::Result<booth_cli::audio::Audio> {
             .add_assign(&decode_file(path)?)
             .map_err(|e| anyhow::anyhow!("mixing {} into the picture: {e}", path.display()))?;
     }
+    audio.start_later(lead_in(record).frames_at(audio.sample_rate));
     Ok(audio)
 }
 
-fn decode_sources(sources: &[PathBuf]) -> anyhow::Result<crate::player::Sound> {
+/// The sound of a row as the deck plays it, counted from where a player would
+/// start its record: a cue at 1,000 ms is 1,000 ms into this.
+fn decode_sources(sources: &[PathBuf], record: &Path) -> anyhow::Result<crate::player::Sound> {
     let first = sources.first().ok_or_else(|| anyhow::anyhow!("nothing to play"))?;
-    let mut sound = crate::player::Sound::from_audio(&decode_file(first)?);
+    let mut sound = crate::player::Sound::from_audio(&on_clock_of(record, first)?);
     for path in &sources[1..] {
-        let next = crate::player::Sound::from_audio(&decode_file(path)?);
+        let next = crate::player::Sound::from_audio(&on_clock_of(record, path)?);
         anyhow::ensure!(
             next.rate == sound.rate && next.channels == sound.channels,
             "{} does not match the stem beside it",
@@ -2100,17 +2107,17 @@ fn run(job: Job, reporter: &Channel) -> anyhow::Result<()> {
             (reporter.wake)();
             Ok(())
         }
-        Job::StemEnvelopes { id, kit } => {
-            let envelopes = stem_envelopes(&kit)?;
+        Job::StemEnvelopes { id, kit, record } => {
+            let envelopes = stem_envelopes(&kit, &record)?;
             let _ = reporter.tx.send(Update::Envelopes { id, envelopes });
             (reporter.wake)();
             Ok(())
         }
-        Job::Decode { id, sources } => {
+        Job::Decode { id, sources, record } => {
             // Decoded whole rather than streamed: a track is tens of megabytes
             // as f32, auditioning wants instant seeking anywhere in it, and the
             // analysers already decode the same way.
-            let sound = Arc::new(decode_sources(&sources)?);
+            let sound = Arc::new(decode_sources(&sources, &record)?);
             let _ = reporter.tx.send(Update::Decoded { id, sound });
             (reporter.wake)();
             Ok(())
@@ -2711,7 +2718,7 @@ fn normalize(
                         }),
                     );
                     for (id, sources) in rows {
-                        draw_one(&Drawable { id, sources }, reporter);
+                        draw_one(&Drawable { id, sources, record: copies.path.clone() }, reporter);
                     }
                 }
                 let _ = reporter.tx.send(Update::Levelled { id: track.id, outcome });
@@ -3040,7 +3047,11 @@ fn separate(
                 // that just produced them.
                 for (role, sources) in parts_of(&kit) {
                     draw_one(
-                        &Drawable { id: crate::library::companion_id(*id, role), sources },
+                        &Drawable {
+                            id: crate::library::companion_id(*id, role),
+                            sources,
+                            record: path.clone(),
+                        },
                         reporter,
                     );
                 }
@@ -3264,13 +3275,12 @@ fn hear(
     on_progress: &dyn Fn(u8),
 ) -> anyhow::Result<(booth_cli::transcribe::Transcript, Vec<(u32, u32)>)> {
     use anyhow::Context as _;
-    use booth_cli::audio::decode::decode_file;
     use booth_cli::transcribe::whisper::{self, Handed};
 
-    let stem = decode_file(&track.vocals)
+    let stem = on_clock_of(&track.mix, &track.vocals)
         .with_context(|| format!("reading {}", track.vocals.display()))?;
     let sounds = booth_cli::transcribe::align::sounds(&stem);
-    let mix = match decode_file(&track.mix) {
+    let mix = match as_played(&track.mix) {
         Ok(mix) => mix,
         Err(e) => {
             crate::warn!(
@@ -3420,6 +3430,42 @@ mod tests {
         write_file(path, &audio, Codec::Wav, &EncodeOptions::default()).unwrap();
     }
 
+    #[test]
+    fn a_beat_is_at_one_moment_whether_it_is_measured_drawn_or_played() {
+        // And at the moment a player has it, which in an mp3 is 51 ms later
+        // than in the file it was made from.
+        let dir = scratch("one-clock");
+        let (wav, mp3) = (dir.join("a.wav"), dir.join("a.mp3"));
+        write_beats(&wav, 120.0, 8);
+        let sound = decode_file(&wav).unwrap();
+        write_file(&mp3, &sound, Codec::Mp3, &EncodeOptions::default()).unwrap();
+
+        /// The first beat as each of the three has it, in milliseconds.
+        fn first(path: &Path) -> [f64; 3] {
+            let analyzed = analyze_file(1, path, None, None, None).unwrap();
+            let start = analyzed.cues.iter().find(|cue| cue.letter == 0).unwrap().time_ms;
+            let of = [path.to_path_buf()];
+            let drawn = booth_cli::export::waveform::analyze(&decode_sum(&of, path).unwrap());
+            let column = drawn.band_detail.chunks(3).position(|column| column[0] > 40).unwrap();
+            assert_eq!(drawn.band_detail, analyzed.bands, "drawn one way, whoever asks for it");
+            let played = decode_sources(&of, path).unwrap();
+            let frame = played.samples.iter().position(|sample| sample.abs() > 0.2).unwrap()
+                / played.channels;
+            [f64::from(start), column as f64 / 0.15, frame as f64 / f64::from(played.rate) * 1000.0]
+        }
+        let (in_wav, in_mp3) = (first(&wav), first(&mp3));
+        for (what, (wav, mp3)) in
+            ["measured", "drawn", "played"].iter().zip(in_wav.iter().zip(&in_mp3))
+        {
+            // Within a beat, of which there is one every 500 ms: in so short a
+            // file the two can be given a different one for their first bar.
+            let later = (mp3 - wav).rem_euclid(500.0);
+            // A column is 6.7 ms, and the tracker is as fine as it is.
+            assert!((later - 51.2).abs() < 7.0, "{what}: {wav:.1} ms, and {mp3:.1} in the mp3");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A tone, for when what matters is which file the audio came from rather
     /// than what is in it.
     fn write_tone(path: &Path, hz: f32, gain: f32) {
@@ -3449,9 +3495,9 @@ mod tests {
         write_tone(&bass, 60.0, 0.8);
         write_tone(&top, 8_000.0, 0.8);
 
-        let low = decode_sum(std::slice::from_ref(&bass)).unwrap();
-        let high = decode_sum(std::slice::from_ref(&top)).unwrap();
-        let both = decode_sum(&[bass.clone(), top.clone()]).unwrap();
+        let low = decode_sum(std::slice::from_ref(&bass), &bass).unwrap();
+        let high = decode_sum(std::slice::from_ref(&top), &top).unwrap();
+        let both = decode_sum(&[bass.clone(), top.clone()], &bass).unwrap();
 
         let bands = |audio: &Audio| {
             let drawn = booth_cli::export::waveform::analyze(audio).band_detail;
@@ -3509,7 +3555,7 @@ mod tests {
     fn drawing_nothing_is_an_error_rather_than_an_empty_picture() {
         // A companion whose kit has no such part has no sources, and a blank
         // picture would look exactly like a quiet one.
-        assert!(decode_sum(&[]).is_err());
+        assert!(decode_sum(&[], Path::new("")).is_err());
     }
 
     #[test]
@@ -4256,10 +4302,10 @@ mod tests {
 
     #[test]
     fn the_work_in_front_of_somebody_has_a_queue_of_its_own() {
-        let one = || Drawable { id: 1, sources: vec![PathBuf::from("/a.flac")] };
+        let one = || Drawable { id: 1, sources: vec!["/a.flac".into()], record: "/a.flac".into() };
         let foreground = [
-            Job::Decode { id: 1, sources: Vec::new() },
-            Job::StemEnvelopes { id: 1, kit: StemKit::default() },
+            Job::Decode { id: 1, sources: Vec::new(), record: PathBuf::new() },
+            Job::StemEnvelopes { id: 1, kit: StemKit::default(), record: PathBuf::new() },
             Job::Regrid(vec![(1, PathBuf::from("/a.flac"))], Default::default()),
             Job::Draw(vec![one()]),
         ];

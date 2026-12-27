@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Audio buffers and file I/O.
 
 pub mod decode;
@@ -78,6 +79,25 @@ impl Audio {
     /// Largest absolute sample value across all channels.
     pub fn sample_peak(&self) -> f32 {
         self.planes.iter().flat_map(|p| p.iter()).fold(0.0f32, |acc, &s| acc.max(s.abs()))
+    }
+
+    /// Put `frames` of silence in front of the sound, so that everything in it
+    /// comes that much later.
+    pub fn start_later(&mut self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        for plane in &mut self.planes {
+            plane.splice(0..0, std::iter::repeat_n(0.0, frames));
+        }
+    }
+
+    /// Take the first `frames` off again, which is [`Self::start_later`]
+    /// undone.
+    pub fn start_sooner(&mut self, frames: usize) {
+        for plane in &mut self.planes {
+            plane.drain(..frames.min(plane.len()));
+        }
     }
 
     /// Multiply every sample by `factor`.

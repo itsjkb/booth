@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Playing a track, from a file on disk to the samples a device would get.
 //!
 //! No device is opened: what is checked is the path from a decoded file to an
@@ -47,7 +48,10 @@ fn a_file_on_disk_becomes_samples_a_device_could_play() {
     let path = scratch.0.join("tone.wav");
     write_tone(&path, 1.0, 44_100);
 
-    let mut runner = Runner::start(Job::Decode { id: 7, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 7, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
 
     let sound = runner
@@ -82,7 +86,10 @@ fn a_track_decoded_at_one_rate_plays_at_another() {
     let path = scratch.0.join("tone.wav");
     write_tone(&path, 1.0, 44_100);
 
-    let mut runner = Runner::start(Job::Decode { id: 1, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 1, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
     let sound = runner
         .drain()
@@ -111,7 +118,10 @@ fn a_file_that_will_not_decode_reports_it_rather_than_playing_nothing() {
     let path = scratch.0.join("broken.wav");
     std::fs::write(&path, b"not a wav").unwrap();
 
-    let mut runner = Runner::start(Job::Decode { id: 1, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 1, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
 
     let updates = runner.drain();
@@ -299,7 +309,8 @@ fn stems_of_different_lengths_sum_to_the_longer_one() {
 }
 
 fn decode(sources: Vec<PathBuf>) -> Sound {
-    let mut runner = Runner::start(Job::Decode { id: 1, sources }, Arc::new(|| {}));
+    let record = sources[0].clone();
+    let mut runner = Runner::start(Job::Decode { id: 1, sources, record }, Arc::new(|| {}));
     runner.join();
     runner
         .drain()
