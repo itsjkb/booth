@@ -658,7 +658,7 @@ impl App {
         let tall = laid.overview.height() - rolling::SECTIONS - 3.0;
         let asked = rolling::overview(&mut place, &picture, levels, Some(rolled.view), tall, true);
         place.add_space(3.0);
-        let strip = rolling::sections(&mut place, &track.phrases, track.duration_secs, &beat_ms);
+        let strip = rolling::sections(&mut place, &track.phrases, picture.duration_secs, &beat_ms);
 
         self.touched_wave(track, asked.or(rolled.touched));
         if let Some(edit) = strip.edit {
@@ -1136,6 +1136,7 @@ pub(super) fn memory_mark(ui: &mut Ui, cue: Option<&CueMark>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::Phrase;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
@@ -1254,6 +1255,150 @@ mod tests {
         harness.hover_at(pos2(280.0, 30.0));
         harness.step();
         assert_eq!(*harness.state(), 1.0);
+    }
+
+    /// Five minutes at 120 BPM with a kick on every beat from the first second
+    /// on, and nothing between them. `given` is the length the track has
+    /// against it, in seconds, where the picture has three hundred.
+    fn kicks(name: &str, given: f64) -> App {
+        let dir =
+            std::env::temp_dir().join(format!("booth-kicks-{name}-{given}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut library = Library::new();
+        let id = library.add(Path::new("/music/a.mp3"));
+        let track = library.get_mut(id).unwrap();
+        (track.has_grid, track.bpm, track.duration_secs) = (true, 120.0, given);
+        track.downbeat_ms = Some(1_000);
+        let section = |start_ms, end_ms, kind: &str| Phrase { start_ms, end_ms, kind: kind.into() };
+        track.phrases = vec![section(1_000, 151_000, "intro"), section(151_000, 299_000, "drop")];
+        let mut app = App::assemble(
+            library,
+            dir.join("library.json"),
+            Config::default(),
+            dir.join("config.json"),
+            String::new(),
+        );
+        app.selected = Some(id);
+        // A hundred and fifty columns a second, so seventy-five to a beat.
+        let mut bands = vec![0; 3 * 150 * 300];
+        for kick in (150..150 * 300).step_by(75) {
+            bands[3 * kick] = 127;
+        }
+        app.waveform = Some((id, bands));
+        app
+    }
+
+    /// What a length can be out by: nothing, the silence in front of an mp3
+    /// measured without it, and a second, for rekordbox writes whole ones.
+    const GIVEN: [f64; 4] = [300.0, 299.949, 299.0, 301.0];
+
+    /// How far a line is from the kick nearest it, in points. A kick starts
+    /// where the first of the bars it is drawn as does.
+    fn off_the_kicks(line: f32, bars: &[f32]) -> f32 {
+        let starts = |bar: &&f32| !bars.iter().any(|other| (0.1..1.5).contains(&(*bar - other)));
+        bars.iter().filter(starts).map(|kick| (kick - line).abs()).fold(f32::MAX, f32::min)
+    }
+
+    /// The pixel the kick starts in, and half a line's width.
+    const ON_IT: f32 = 1.5;
+
+    #[test]
+    fn the_decks_lines_are_on_the_kicks_to_the_end_whatever_length_the_track_was_given() {
+        for given in GIVEN {
+            let mut app = kicks("deck", given);
+            // Four seconds across, so that the twentieth of a second an mp3 can
+            // be out by is seventeen points.
+            app.zoom = wave::Zoom { start: 0.0, span: 4.0 / 300.0 };
+            let size = vec2(1600.0, 390.0);
+            let laid = Places::new(1000.0).laid(Rect::from_min_size(Pos2::ZERO, size));
+            let (music, whole) = (laid.wave, laid.overview);
+            let mut harness = Harness::builder().with_size(size).build_ui_state(
+                move |ui, app: &mut App| {
+                    let track = app.library.tracks[0].clone();
+                    app.deck_waves(ui, &track, &laid);
+                },
+                app,
+            );
+            // Each of them on a beat.
+            for playhead in [3_000, 151_000, 297_000] {
+                let of = format!("{given} s, at {playhead} ms");
+                harness.state_mut().playhead_ms = Some(playhead);
+                harness.run();
+                let (mut bars, mut lines, mut across_it) = (vec![], vec![], vec![]);
+                for clipped in &harness.output().shapes {
+                    match &clipped.shape {
+                        egui::Shape::Mesh(mesh) if music.contains(mesh.vertices[0].pos) => {
+                            bars.extend(mesh.vertices.chunks(4).map(|bar| bar[0].pos.x));
+                        }
+                        egui::Shape::Rect(drawn) if music.contains(drawn.rect.center()) => {
+                            let on_a_beat = [43, 16].map(Color32::from_white_alpha);
+                            if on_a_beat.contains(&drawn.fill) || drawn.fill == Color32::WHITE {
+                                lines.push(drawn.rect.center().x);
+                            }
+                        }
+                        // The playhead over the whole record, and the sections.
+                        egui::Shape::Rect(drawn) if whole.contains(drawn.rect.center()) => {
+                            let section = drawn.rect.height() == rolling::SECTIONS;
+                            across_it.extend(section.then_some(drawn.rect.left()));
+                            let head = drawn.fill == Color32::WHITE;
+                            across_it.extend(head.then_some(drawn.rect.center().x));
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(lines.len() > 7, "{of}: only {} lines", lines.len());
+                for line in lines {
+                    let off = off_the_kicks(line, &bars);
+                    assert!(off <= ON_IT, "{of}: the line at {line} is {off} off its kick");
+                }
+                if playhead == 151_000 {
+                    let [head, _, second] = across_it[..] else { panic!("{of}: {across_it:?}") };
+                    assert!((second - head).abs() < 1.0, "{of}: {second}, and the music {head}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_classic_waveforms_lines_are_on_the_kicks_as_well() {
+        for given in GIVEN {
+            let mut app = kicks("classic", given);
+            // Four seconds again, half way in, where the second section starts.
+            // No beat is right on either edge, where its kick would be outside.
+            app.zoom = wave::Zoom { start: 149.1 / 300.0, span: 4.0 / 300.0 };
+            let mut harness = Harness::builder().with_size(vec2(1200.0, 200.0)).build_ui_state(
+                |ui, app: &mut App| {
+                    let track = app.library.tracks[0].clone();
+                    app.draw_wave(ui, &track);
+                },
+                app,
+            );
+            harness.run();
+            let strip = harness.get_by_label("phrases").rect();
+            let (mut bars, mut lines) = (vec![], vec![]);
+            for clipped in &harness.output().shapes {
+                match &clipped.shape {
+                    egui::Shape::LineSegment { points, .. } => lines.push(points[0].x),
+                    egui::Shape::Rect(drawn) if drawn.rect.top() >= strip.top() => {
+                        // Where the drop starts, which is on a beat too.
+                        let inside = strip.x_range().contains(drawn.rect.left() - 1.0);
+                        lines.extend(
+                            (inside && drawn.rect.width() > 1.0).then_some(drawn.rect.left()),
+                        );
+                    }
+                    egui::Shape::Rect(drawn) if drawn.rect.width() <= 1.0 => {
+                        bars.push(drawn.rect.left());
+                    }
+                    _ => {}
+                }
+            }
+            assert!(lines.len() > 7, "{given} s: only {} lines", lines.len());
+            for line in lines {
+                let off = off_the_kicks(line, &bars);
+                assert!(off <= ON_IT, "{given} s: the line at {line} is {off} off its kick");
+            }
+        }
     }
 
     #[test]

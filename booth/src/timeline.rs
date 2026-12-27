@@ -41,11 +41,15 @@ struct Moving {
     /// What can only have been put on the sound itself: the words, and the
     /// beats somebody marked.
     heard: bool,
+    /// How long the track is, which is where it ends.
+    length: bool,
 }
 
-/// Move everything placed in time on a track.
+/// Move everything placed in time on a track. Not its length: this is for a
+/// file with the same music further along in it, and the length is that file's.
 pub fn shift(track: &mut Track, later_ms: f64) {
-    let all = Moving { grid: true, phrases: true, cues: vec![true; track.cues.len()], heard: true };
+    let cues = vec![true; track.cues.len()];
+    let all = Moving { grid: true, phrases: true, cues, heard: true, length: false };
     shift_these(track, later_ms, &all);
 }
 
@@ -86,6 +90,9 @@ fn shift_these(track: &mut Track, later_ms: f64, moving: &Moving) {
             moved(start);
             moved(end);
         }
+    }
+    if moving.length {
+        track.duration_secs += later_ms / 1000.0;
     }
 }
 
@@ -149,12 +156,17 @@ fn counted_from_the_sound(track: &Track, imported: Option<&Version>) -> Moving {
         phrases: !kept.phrases,
         cues: track.cues.iter().map(cue).collect(),
         heard: true,
+        // Only what an analysis measured, which is to the sample. Before one
+        // it is what rekordbox or the file's header says, and rekordbox says
+        // whole seconds.
+        length: track.analyzed,
     }
 }
 
 impl Moving {
     fn anything(&self, track: &Track) -> bool {
         self.grid
+            || self.length
             || (self.phrases && !track.phrases.is_empty())
             || self.cues.contains(&true)
             || (self.heard
@@ -359,6 +371,19 @@ mod tests {
         assert_eq!(track.phrases[0].start_ms, 100 + LEAD_MS);
         assert_eq!(track.lyrics[0].start_ms, 5_000 + LEAD_MS);
         assert_eq!(track.sounds, [(5_000 + LEAD_MS, 6_000 + LEAD_MS)]);
+    }
+
+    #[test]
+    fn a_length_measured_here_takes_in_what_is_in_front_of_the_sound() {
+        let scratch = Scratch::new("length");
+        for (analyzed, secs) in [(true, 300.051), (false, 300.0)] {
+            let mut track = scratch.track("a.mp3");
+            (track.analyzed, track.cues) = (analyzed, vec![cue(1, 4_049, false)]);
+            assert!(bring_round(&mut track, &scratch.0));
+            assert_eq!(times(&track), [4_100]);
+            let off = (track.duration_secs - secs).abs();
+            assert!(off < 0.001, "{} where analysed is {analyzed}", track.duration_secs);
+        }
     }
 
     #[test]

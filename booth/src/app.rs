@@ -10175,7 +10175,7 @@ impl App {
         let strip = wave::phrase_strip(
             ui,
             &track.phrases,
-            track.duration_secs,
+            waveform.duration_secs,
             &beat_ms,
             shown.zoom,
             waveform.bands,
@@ -10196,17 +10196,19 @@ impl App {
         paint: wave::Paint,
         zoom: wave::Zoom,
     ) -> wave::Waveform<'a> {
+        let bands = match &self.waveform {
+            Some((id, bands)) if *id == track.id => bands.as_slice(),
+            _ => &[],
+        };
+        let duration_secs = wave::runs_for(bands).unwrap_or(track.duration_secs);
         wave::Waveform {
-            bands: match &self.waveform {
-                Some((id, bands)) if *id == track.id => bands,
-                _ => &[],
-            },
-            duration_secs: track.duration_secs,
+            bands,
+            duration_secs,
             beat_ms,
             cues: &track.cues,
             position: self
                 .playhead_ms
-                .map(|ms| (ms as f64 / (track.duration_secs * 1000.0).max(1.0)) as f32),
+                .map(|ms| (f64::from(ms) / (duration_secs * 1000.0).max(1.0)) as f32),
             paint,
             stems: match &self.envelopes {
                 Some((id, measured)) if *id == track.id => Some(measured),

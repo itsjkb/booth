@@ -2942,8 +2942,9 @@ pub fn cached_waveform(id: u32, sources: &[PathBuf]) -> Option<Vec<u8>> {
 /// Only for a track: a stem's picture starts where its record does, which its
 /// own file does not say, and it is drawn again.
 fn from_where_a_player_starts(id: u32, sources: &[PathBuf], now: &str) -> Option<Vec<u8>> {
-    /// Columns a second, and bytes a column.
-    const COLUMNS: f64 = 150.0;
+    use booth_cli::export::waveform::DETAIL_PER_SECOND;
+
+    /// Bytes a column.
     const COLUMN: usize = 3;
     // One at a time, and looked at again once it is this one's turn: the list
     // and the deck can ask for the same picture together, and moved twice it
@@ -2962,7 +2963,7 @@ fn from_where_a_player_starts(id: u32, sources: &[PathBuf], now: &str) -> Option
         return None;
     }
     let lead = booth_cli::audio::decode::lead_in(track);
-    let silent = (lead.ms() / 1000.0 * COLUMNS).round() as usize * COLUMN;
+    let silent = (lead.ms() / 1000.0 * DETAIL_PER_SECOND as f64).round() as usize * COLUMN;
     let mut moved = vec![0; silent];
     moved.extend_from_slice(&bands);
     // Without its note first, so that a stop part-way leaves a picture nobody
