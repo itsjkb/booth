@@ -450,7 +450,7 @@ impl App {
             handle.is_some_and(|handle| handle.dragged() || handle.is_pointer_button_down_on());
         let margin = |left, right| egui::Margin { left, right, top: 12, bottom: 0 };
         let (panel, fill, margin) = match name {
-            DETAILS => (egui::SidePanel::right(name), theme::panel(), margin(16, 12)),
+            DETAILS => (egui::SidePanel::right(name), theme::panel(), margin(18, 18)),
             _ => (egui::SidePanel::left(name), theme::booth(), margin(12, 10)),
         };
         let drawn = panel
@@ -977,7 +977,14 @@ mod tests {
         app.config.show_inspector = true;
         let harness = whole(app, vec2(900.0, 560.0));
         let rows = (0..40)
-            .filter(|n| harness.query_by_label_contains(&format!("Record {n} ")).is_some())
+            .filter(|n| {
+                harness
+                    .query_by_role_and_label(
+                        Role::Button,
+                        &format!("Somebody — Record {n} (Extended Mix)"),
+                    )
+                    .is_some()
+            })
             .count();
         assert!(rows >= 3, "only {rows} rows of the list are showing");
     }
@@ -1058,19 +1065,20 @@ mod tests {
 
     #[test]
     fn what_is_not_known_about_a_file_is_left_out_and_not_said_to_be_nought() {
-        for (classic, bare, whole_of_it) in [
-            (false, "FLAC", "FLAC, 44.1 kHz, 40.0 MB"),
-            (true, "5:00 · flac", "5:00 · flac · 44.1 kHz · 40.0 MB"),
-        ] {
+        for classic in [false, true] {
             let mut app = window("file", 1);
             app.config.show_inspector = true;
             app.config.classic_layout = classic;
             let mut harness = whole(app, vec2(1440.0, 900.0));
-            harness.get_by_label(bare);
+            harness.get_by_label("FLAC");
+            assert!(harness.query_by_label("File size").is_none());
+            assert!(harness.query_by_label("Bitrate").is_none());
+            assert!(harness.query_by_label("Loudness").is_none());
             let track = &mut harness.state_mut().library.tracks[0];
             (track.sample_rate, track.bytes) = (44_100, 40 * 1024 * 1024);
             harness.run_steps(2);
-            harness.get_by_label(whole_of_it);
+            harness.get_by_label("FLAC · 44.1 kHz");
+            harness.get_by_label("40.0 MB");
         }
     }
 
@@ -1079,9 +1087,89 @@ mod tests {
         let mut harness = whole(window("details", 3), vec2(1440.0, 900.0));
         assert!(harness.query_by_role_and_label(Role::TextInput, "Title").is_none());
         press(&mut harness, "Track details");
+        assert!(harness.query_by_role_and_label(Role::TextInput, "Title").is_none());
+        press(&mut harness, "Edit details");
         let title = harness.get_by_role_and_label(Role::TextInput, "Title");
         assert_eq!(title.value().as_deref(), Some("Record 0 (Extended Mix)"));
         assert!(Config::load(&harness.state().config_path).show_inspector);
+    }
+
+    #[test]
+    fn inspector_tabs_fit_and_keep_the_actions_in_place_even_on_a_small_screen() {
+        let mut app = window("tabs", 2);
+        app.config.show_inspector = true;
+        app.config.panels.details = 220.0;
+        app.library.tracks[0].title = "Very long title ".repeat(20);
+        let mut harness = whole(app, vec2(900.0, 560.0));
+        let edit = button(&harness, "Edit details");
+        let more = button(&harness, "Track actions");
+        assert!(edit.right() < more.left() && more.right() <= 900.0);
+        for tab in ["Details", "Cues", "Stems", "Lyrics"] {
+            let rect = button(&harness, tab);
+            assert!(rect.left() >= 680.0 && rect.right() <= 900.0, "{tab} at {rect:?}");
+        }
+        press(&mut harness, "Cues");
+        harness.get_by_label("No cues yet.");
+        press(&mut harness, "Stems");
+        harness.get_by_label("Vocals");
+        button(&harness, "Make stems");
+        press(&mut harness, "Lyrics");
+        button(&harness, "Find lyrics");
+        assert_eq!(button(&harness, "Edit details"), edit);
+        press(&mut harness, "Details");
+        assert!(harness.query_by_label("No cues yet.").is_none());
+        press(&mut harness, "Track actions");
+        button(&harness, "Identify");
+    }
+
+    #[test]
+    fn the_inspector_lists_cues_in_time_order_and_keeps_a_hot_loop_when_jumping() {
+        let mut app = window("inspector-cues", 1);
+        let track = &mut app.library.tracks[0];
+        let id = track.id;
+        let mark = |letter, time_ms, loop_end_ms| crate::library::CueMark {
+            letter,
+            time_ms,
+            loop_end_ms,
+            label: String::new(),
+            color: [250, 180, 40],
+            yours: true,
+        };
+        track.cues = vec![mark(2, 42_000, Some(50_000)), mark(0, 500, None)];
+        let mut harness = Harness::builder()
+            .with_size(vec2(300.0, 500.0))
+            .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+        harness.run();
+        press(&mut harness, "Cues");
+        assert!(button(&harness, "0:00.50").bottom() < button(&harness, "0:42.00").top());
+        press(&mut harness, "0:00.50");
+        press(&mut harness, "0:42.00");
+        assert!(matches!(harness.state().pending.as_slice(), [
+            Pending::GoTo { id: first, time_ms: 500 },
+            Pending::LoopDeck { id: second, letter: 2, time_ms: 42_000, end_ms: 50_000 },
+        ] if *first == id && *second == id));
+    }
+
+    #[test]
+    fn the_inspector_can_save_or_revert_edits_and_be_hidden_from_its_header() {
+        let mut app = window("details-save", 1);
+        app.config.show_inspector = true;
+        app.config.write_tags = crate::config::WriteTags::Never;
+        let mut harness = whole(app, vec2(1440.0, 900.0));
+        for action in ["Revert", "Save"] {
+            press(&mut harness, "Edit details");
+            harness.get_by_role_and_label(Role::TextInput, "Album").focus();
+            harness.run_steps(2);
+            harness.get_by_role_and_label(Role::TextInput, "Album").type_text("Jarvik Mindstate");
+            harness.run_steps(2);
+            assert!(harness.state().library.tracks[0].album.is_empty());
+            press(&mut harness, action);
+            assert!(harness.state().editing.is_none());
+        }
+        assert_eq!(harness.state().library.tracks[0].album, "Jarvik Mindstate");
+        press(&mut harness, "Hide inspector");
+        assert!(!Config::load(&harness.state().config_path).show_inspector);
+        assert!(harness.query_by_label("Edit details").is_none());
     }
 
     #[test]

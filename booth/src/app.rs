@@ -34,6 +34,7 @@ mod duplicates;
 mod find;
 mod guide;
 mod inbox;
+mod inspector;
 mod performance;
 mod preview;
 mod quality;
@@ -453,6 +454,7 @@ pub struct App {
     questions: Vec<crate::identify::Question>,
     /// Tracks whose file says one genre while the model heard another.
     genre_questions: Vec<crate::identify::GenreQuestion>,
+    inspector_tab: inspector::Tab,
     /// The track whose fields are being edited, and the text as typed. Kept
     /// apart from the collection so that a half-typed name is not a name.
     editing: Option<Edit>,
@@ -1366,6 +1368,13 @@ enum Pending {
     Level(Vec<u32>),
 }
 
+enum TrackJobs {
+    All,
+    Menu,
+    Cues,
+    Stems,
+}
+
 /// The four names the inspector lets you edit.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Names {
@@ -1721,6 +1730,7 @@ impl App {
             asking: Vec::new(),
             questions: Vec::new(),
             genre_questions: Vec::new(),
+            inspector_tab: inspector::Tab::Details,
             editing: None,
             pick: None,
             focus_bar: false,
@@ -10408,7 +10418,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        self.track_jobs(ui, track, true);
+        ui.horizontal_wrapped(|ui| self.track_jobs(ui, track, TrackJobs::All));
     }
 
     /// Everything measured of a track: what it is, what it came to, and whether
@@ -10487,41 +10497,40 @@ impl App {
         ]
     }
 
-    /// The jobs that can be run on one track. `words` is whether finding its
-    /// lyrics is one of them, which it is not where there is a button for that
-    /// over the lyrics themselves.
-    fn track_jobs(&mut self, ui: &mut Ui, track: &Track, words: bool) {
+    /// Share the queue, availability checks and action labels between the
+    /// classic strip, the inspector menu and the two specialised tabs.
+    fn track_jobs(&mut self, ui: &mut Ui, track: &Track, jobs: TrackJobs) {
         // The same three jobs the toolbar runs over everything showing, aimed
         // at the one track in front of you. They are named for what they will
         // do to *this* track rather than generically, because the answer to
         // "will this take twenty minutes" is different for a first pass and a
         // re-run, and a button that hides which one it is cannot be trusted
         // with a stem render.
-        ui.horizontal_wrapped(|ui| {
-            // Asked for while other work runs, these wait their turn in their
-            // queue rather than being refused: they are the queue's to order, and
-            // a button greyed out for the length of a stem render was a track
-            // nobody could do anything with for the length of a stem render.
-            let behind = self.working.first().map(|work| work.runner.name);
-            // Taken as there until the probe has said otherwise, so a track
-            // just selected does not flash up as missing.
-            let there = self.probe.fact(&track.path, &self.config).is_none_or(|fact| fact.exists);
-            let reason = (!there).then_some("the file is not where it was");
+        // Asked for while other work runs, these wait their turn in their
+        // queue rather than being refused: they are the queue's to order, and
+        // a button greyed out for the length of a stem render was a track
+        // nobody could do anything with for the length of a stem render.
+        let behind = self.working.first().map(|work| work.runner.name);
+        // Taken as there until the probe has said otherwise, so a track
+        // just selected does not flash up as missing.
+        let there = self.probe.fact(&track.path, &self.config).is_none_or(|fact| fact.exists);
+        let reason = (!there).then_some("the file is not where it was");
 
-            let offer = |ui: &mut Ui, label: &str, hint: &str| {
-                let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
-                match (reason, behind) {
-                    (Some(why), _) => button.on_disabled_hover_text(why).clicked(),
-                    (None, Some(running)) => button
-                        .on_hover_text(format!(
-                            "{hint}\n\nBooth is busy with {running}. This goes in its queue \
+        let offer = |ui: &mut Ui, label: &str, hint: &str| {
+            let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+            match (reason, behind) {
+                (Some(why), _) => button.on_disabled_hover_text(why).clicked(),
+                (None, Some(running)) => button
+                    .on_hover_text(format!(
+                        "{hint}\n\nBooth is busy with {running}. This goes in its queue \
                              and starts as soon as a worker for it is free."
-                        ))
-                        .clicked(),
-                    (None, None) => button.on_hover_text(hint).clicked(),
-                }
-            };
+                    ))
+                    .clicked(),
+                (None, None) => button.on_hover_text(hint).clicked(),
+            }
+        };
 
+        if matches!(jobs, TrackJobs::All | TrackJobs::Menu) {
             if offer(
                 ui,
                 if track.analyzed { "Re-analyse" } else { "Analyse" },
@@ -10537,65 +10546,71 @@ impl App {
             ) {
                 self.pending.push(Pending::Identify(track.id));
             }
-            if offer(
+        }
+        if !matches!(jobs, TrackJobs::Cues)
+            && offer(
                 ui,
                 if track.stems.is_empty() { "Make stems" } else { "Remake stems" },
                 "Split it into vocals, melody and drums. Minutes, not seconds.",
-            ) {
-                self.pending.push(Pending::Separate(track.id));
-            }
-            // Only with the setting on. A button that explains it is off is a
-            // button in the way of the nine tracks in ten that will never be
-            // levelled, and Settings is where the answer to "why not" is.
-            if self.config.normalize != crate::config::Normalize::Off
-                && offer(
-                    ui,
-                    "Normalize volume",
-                    &normalize_help(self.config.normalize, self.config.volume_level),
-                )
-            {
-                self.pending.push(Pending::Level(vec![track.id]));
-            }
-            // Beside the other ways to cue it, and only where cueing it any of
-            // those ways would leave the ruleset's cues off.
-            if self.ruleset_gives_way(track)
-                && ui
-                    .button(rulesets::REPLACE_CUES)
-                    .on_hover_text(
-                        "Swaps this track's hot cues, the ones from rekordbox and the ones you \
+            )
+        {
+            self.pending.push(Pending::Separate(track.id));
+        }
+        if matches!(jobs, TrackJobs::Stems) {
+            return;
+        }
+        // Only with the setting on. A button that explains it is off is a
+        // button in the way of the nine tracks in ten that will never be
+        // levelled, and Settings is where the answer to "why not" is.
+        if !matches!(jobs, TrackJobs::Cues)
+            && self.config.normalize != crate::config::Normalize::Off
+            && offer(
+                ui,
+                "Normalize volume",
+                &normalize_help(self.config.normalize, self.config.volume_level),
+            )
+        {
+            self.pending.push(Pending::Level(vec![track.id]));
+        }
+        // Beside the other ways to cue it, and only where cueing it any of
+        // those ways would leave the ruleset's cues off.
+        if self.ruleset_gives_way(track)
+            && ui
+                .button(rulesets::REPLACE_CUES)
+                .on_hover_text(
+                    "Swaps this track's hot cues, the ones from rekordbox and the ones you \
                          set included, for the ones your ruleset gives it. Memory cues stay.",
-                    )
-                    .clicked()
-            {
-                self.pending.push(Pending::ReplaceCues(track.id));
-            } else if self.replaced_cues.as_ref().is_some_and(|(id, ..)| *id == track.id)
-                && ui
-                    .button(rulesets::PUT_CUES_BACK)
-                    .on_hover_text("Puts back the cues this track had before they were replaced.")
-                    .clicked()
-            {
-                self.pending.push(Pending::PutCuesBack);
-            }
-            if offer(ui, rows::QUICK_CUES, rows::Action::QuickCue.about()) {
-                self.pending.push(Pending::QuickCue(track.id));
-            }
-            if offer(ui, rows::PRECISE_CUES, rows::Action::PreciseCue.about()) {
-                let again = ui.input(|i| i.modifiers.shift);
-                self.pending.push(Pending::PreciseCue(track.id, again));
-            }
-            // Not through `offer`: it reads no audio, so a missing file is no
-            // reason to refuse it.
-            if ui.button(rows::RESTORE).on_hover_text(rows::Action::Restore.about()).clicked() {
-                self.pending.push(Pending::OpenVersions(track.id));
-            }
-            // Its own entry rather than only a step inside the ones above,
-            // because somebody who knows which record this is should be able
-            // to ask for the cheap part: seconds, against minutes of
-            // separation and a recogniser pass.
-            if words && offer(ui, lyrics_verb(track), FIND_LYRICS) {
-                self.pending.push(Pending::FindWords(track.id));
-            }
-        });
+                )
+                .clicked()
+        {
+            self.pending.push(Pending::ReplaceCues(track.id));
+        } else if self.replaced_cues.as_ref().is_some_and(|(id, ..)| *id == track.id)
+            && ui
+                .button(rulesets::PUT_CUES_BACK)
+                .on_hover_text("Puts back the cues this track had before they were replaced.")
+                .clicked()
+        {
+            self.pending.push(Pending::PutCuesBack);
+        }
+        if offer(ui, rows::QUICK_CUES, rows::Action::QuickCue.about()) {
+            self.pending.push(Pending::QuickCue(track.id));
+        }
+        if offer(ui, rows::PRECISE_CUES, rows::Action::PreciseCue.about()) {
+            let again = ui.input(|i| i.modifiers.shift);
+            self.pending.push(Pending::PreciseCue(track.id, again));
+        }
+        // Not through `offer`: it reads no audio, so a missing file is no
+        // reason to refuse it.
+        if ui.button(rows::RESTORE).on_hover_text(rows::Action::Restore.about()).clicked() {
+            self.pending.push(Pending::OpenVersions(track.id));
+        }
+        // Its own entry rather than only a step inside the ones above,
+        // because somebody who knows which record this is should be able
+        // to ask for the cheap part: seconds, against minutes of
+        // separation and a recogniser pass.
+        if matches!(jobs, TrackJobs::All) && offer(ui, lyrics_verb(track), FIND_LYRICS) {
+            self.pending.push(Pending::FindWords(track.id));
+        }
     }
 
     // -- the deck ----------------------------------------------------------
@@ -11237,17 +11252,7 @@ impl App {
                     // A saved loop is pressed as a loop, the way a player
                     // has it: it jumps and holds there until it is left.
                     (Some(cue), false) => {
-                        self.pending.push(match cue.loop_end_ms {
-                            Some(end_ms) if letter != 0 && end_ms > cue.time_ms => {
-                                Pending::LoopDeck {
-                                    id: track.id,
-                                    letter,
-                                    time_ms: cue.time_ms,
-                                    end_ms,
-                                }
-                            }
-                            _ => Pending::GoTo { id: track.id, time_ms: cue.time_ms },
-                        });
+                        self.pending.push(jump_to_cue(track.id, cue));
                     }
                     (None, _) => {
                         if let Some(time_ms) = at {
@@ -11379,614 +11384,6 @@ impl App {
         // letter 0" acted on whichever came first however carefully somebody
         // had parked on a different one.
         track.cues.iter().enumerate().find(|(_, cue)| cue.time_ms.abs_diff(at) <= tolerance)
-    }
-
-    fn inspector(&mut self, ui: &mut Ui) {
-        pane_label(ui, "Track details");
-        let Some(track) = self.selected_track().cloned() else {
-            ui.label(RichText::new("nothing selected").color(theme::dim()));
-            self.editing = None;
-            return;
-        };
-
-        // The edit follows the selection: moving to another row is not a reason
-        // to lose what was typed on this one, so it is saved first. It is taken
-        // out of the window's state for the duration, so that the panel can
-        // read the collection while it is being typed into.
-        let mut edit = match self.editing.take() {
-            // Still this track, and still the record's own names: take them
-            // again, so that a lookup or an import that has since written to
-            // the record shows up here rather than being hidden behind a copy
-            // made before it. Anything typed is the person's and is kept.
-            Some(edit) if edit.id == track.id && edit.untouched() => Edit::of(&track),
-            Some(edit) if edit.id == track.id => edit,
-            Some(stale) => {
-                self.apply_edit(stale);
-                Edit::of(&track)
-            }
-            None => Edit::of(&track),
-        };
-
-        let editing = &mut edit;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // The captions over the boxes in the classic layout, whose panel is
-            // narrow, and beside them in the other, where every line under them
-            // is a caption and what it says.
-            let beside = !self.config.classic_layout;
-            let field = |ui: &mut Ui, label: &str, value: &mut String| {
-                let entry = |ui: &mut Ui, caption: egui::Id, value: &mut String| {
-                    ui.add(
-                        egui::TextEdit::singleline(value)
-                            .desired_width(f32::INFINITY)
-                            .font(theme::sans(theme::BODY)),
-                    )
-                    .on_hover_text(format!(
-                        "The track's {}. Save writes it into the file's tags.",
-                        label.to_lowercase()
-                    ))
-                    // Nothing but this says which box is which: without it a
-                    // screen reader announces four unnamed text boxes, and so
-                    // does anything else reading the window through the same
-                    // tree.
-                    .labelled_by(caption);
-                };
-                match beside {
-                    true => ui.horizontal(|ui| {
-                        let caption = caption(ui, label).id;
-                        entry(ui, caption, value);
-                    })
-                    .response,
-                    false => {
-                        let text = RichText::new(label).color(theme::dim()).size(theme::SMALL);
-                        let caption = ui.label(text);
-                        entry(ui, caption.id, value);
-                        caption
-                    }
-                };
-            };
-            field(ui, "Title", &mut editing.names.title);
-            field(ui, "Artist", &mut editing.names.artist);
-            field(ui, "Album", &mut editing.names.album);
-            field(ui, "Year", &mut editing.names.year);
-
-            let changed = editing.differs_from(&track);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(changed, egui::Button::new("Save"))
-                    .on_hover_text("Write these fields into the collection, and into the file's tags.")
-                    .on_disabled_hover_text("Nothing has been changed yet.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CommitEdit);
-                }
-                if ui
-                    .add_enabled(changed, egui::Button::new("Revert"))
-                    .on_hover_text("Put every field back to what the collection says.")
-                    .on_disabled_hover_text("Nothing has been changed yet.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CancelEdit);
-                }
-                if changed {
-                    ui.label(RichText::new("unsaved").color(theme::amber()).size(theme::SMALL));
-                }
-            });
-            // Writing to the file is a separate act from editing the record,
-            // and it is spelled out rather than implied, because it changes
-            // somebody's files.
-            let taggable = booth_cli::tag::tag_kind(&track.path)
-                .is_some_and(|kind| kind.writable());
-            if self.config.write_tags != crate::config::WriteTags::Never {
-                ui.label(
-                    RichText::new(if !taggable {
-                        "The file's own format carries no tags; only the collection changes."
-                    } else if self.config.write_tags == crate::config::WriteTags::Fill {
-                        "Saving also writes these into the file, where it has nothing."
-                    } else {
-                        "Saving also overwrites the tags in the file."
-                    })
-                    .color(theme::dim())
-                    .size(theme::SMALL),
-                );
-            } else if taggable
-                && ui
-                    .button("Write these into the file")
-                    .on_hover_text("Rewrites the tag block. The audio is untouched.")
-                    .clicked()
-            {
-                self.pending.push(Pending::WriteTags(track.id));
-            }
-
-            ui.add_space(10.0);
-            // Only what is known. A track from rekordbox comes in without the
-            // size of its file, and until it is analysed without how it was
-            // sampled, and "0 B" is an answer to neither.
-            let mut file = Vec::new();
-            if track.sample_rate > 0 {
-                file.push(format!("{} kHz", track.sample_rate as f64 / 1000.0));
-            }
-            if track.bytes > 0 {
-                file.push(sync::bytes(track.bytes));
-            }
-            if beside {
-                file.insert(0, track.format.to_uppercase());
-                detail(ui, "Length", &track.duration_text(), true);
-                detail(ui, "File", &file.join(", "), true);
-                detail(ui, "Folder", &folder_of(&track.path), true)
-                    .on_hover_text(track.path.display().to_string());
-            } else {
-                file.splice(..0, [track.duration_text(), track.format.clone()]);
-                ui.label(
-                    RichText::new(file.join(" · ")).font(theme::mono(10.0)).color(theme::dim()),
-                );
-                ui.label(
-                    RichText::new(track.path.display().to_string())
-                        .font(theme::mono(9.5))
-                        .color(theme::dim()),
-                )
-                .on_hover_text(track.path.display().to_string());
-            }
-
-            if let Some(problem) = track.needs_attention() {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} {problem}", theme::WARN))
-                        .color(theme::alert())
-                        .size(theme::SMALL),
-                );
-            }
-
-            // A file that has been moved or deleted since it was scanned. The
-            // record can be forgotten; nothing on disk is touched either way,
-            // which is why this is the one removal offered without asking.
-            // Taken as there, and as in the library, until the probe says.
-            let fact = self.probe.fact(&track.path, &self.config);
-            if fact.is_some_and(|fact| !fact.exists) {
-                ui.add_space(6.0);
-                let (said, color) = match track.path.to_str().is_some_and(crate::missing::is_stream)
-                {
-                    true => ("only ever streamed, so there is no file".to_string(), theme::dim()),
-                    false => {
-                        (format!("{} the file is not where it was", theme::WARN), theme::alert())
-                    }
-                };
-                ui.label(RichText::new(said).color(color).size(theme::SMALL));
-                if ui
-                    .button("Remove from collection")
-                    .on_hover_text("Take it out of the collection and out of every playlist. The file is not touched.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::Forget(track.id));
-                }
-            } else if fact.is_some_and(|fact| !fact.in_library) {
-                // Outside the library folder. Under the default policy this
-                // will already have been copied; this is for the tracks added
-                // before the setting was changed, and for the ones left behind
-                // deliberately.
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} no local copy", theme::WARN))
-                        .color(theme::amber())
-                        .size(theme::SMALL),
-                );
-                if ui
-                    .button("Copy into the library")
-                    .on_hover_text("The original is left where it is.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::Adopt(track.id));
-                }
-            }
-
-            // Under the waveform in the classic layout, where there is room for
-            // them. On the deck there is not, and this is the panel about the
-            // track.
-            if beside {
-                ui.add_space(14.0);
-                pane_label(ui, "Measured");
-                for (name, value, known) in self.measured(&track) {
-                    // Those two have headings of their own further down.
-                    if !matches!(name, "stems" | "words") {
-                        detail(ui, name, &value, known);
-                    }
-                }
-                ui.add_space(8.0);
-                self.track_jobs(ui, &track, false);
-            }
-
-            self.file_tags_section(ui, &track);
-
-            ui.add_space(14.0);
-            pane_label(ui, "Stems");
-            for (name, path) in track.stems.each() {
-                ui.horizontal(|ui| {
-                    let (mark, color) = match path {
-                        Some(_) => (theme::TICK, theme::go()),
-                        None => ("·", theme::dim()),
-                    };
-                    ui.label(RichText::new(mark).color(color));
-                    ui.label(RichText::new(name).color(if path.is_some() {
-                        theme::text()
-                    } else {
-                        theme::dim()
-                    }));
-                });
-            }
-
-            ui.add_space(14.0);
-            // The heading opens the lyric sheet out where there is one, and is
-            // a plain heading over the button and the "not read" line where
-            // there is not, since there is nothing yet to open out.
-            let lyrics_height = match track.lyrics.is_empty() {
-                true => {
-                    pane_label(ui, "Lyrics");
-                    None
-                }
-                false => Some(expandable_pane_label(
-                    ui,
-                    "Lyrics",
-                    &mut self.words_expanded,
-                    &theme::sans(theme::SMALL),
-                )),
-            };
-            // Here rather than only on the strip under the waveform, because
-            // this is the panel the words are read in: somebody looking at
-            // "the words have not been read" should be able to do something
-            // about it without going looking for the button that does.
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(lyrics_verb(&track))
-                    .on_hover_text(FIND_LYRICS)
-                    .clicked()
-                {
-                    self.pending.push(Pending::FindWords(track.id));
-                }
-                if track.lyrics.is_empty() {
-                    return;
-                }
-                if ui.button("Copy lyrics").on_hover_text("Put the lyrics on the clipboard").clicked() {
-                    self.pending.push(Pending::CopyWords { id: track.id, times: false });
-                }
-                // Words a server had only as text have no times to copy, and
-                // a column of zeroes would say they all start at once.
-                let timed = track.lyrics.iter().any(|line| line.start_ms > 0);
-                if ui
-                    .add_enabled(timed, egui::Button::new("Copy with times"))
-                    .on_hover_text(
-                        "Put the lyrics on the clipboard with the time of each line, as a \
-                         lyric file has them: [01:04.20] and the line",
-                    )
-                    .on_disabled_hover_text("These words have no times on them")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CopyWords { id: track.id, times: true });
-                }
-            });
-            ui.add_space(4.0);
-            // The line the room sings is what a DJ recognises a record by
-            // months later, long after the file name and the artwork have gone
-            // out of their head. It is already measured — the cues are placed
-            // off it — and it was only ever shown one line at a time on a
-            // marker.
-            match (track.lyrics.is_empty(), track.refrains.is_empty()) {
-                (true, _) => ui.label(
-                    RichText::new("the words have not been read")
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                ),
-                (false, true) => ui.label(
-                    RichText::new(format!(
-                        "{} \u{2014} no line comes round twice",
-                        plural(track.lyrics.len(), "line")
-                    ))
-                    .color(theme::dim())
-                    .size(theme::SMALL),
-                ),
-                (false, false) => ui.label(
-                    RichText::new(plural(track.lyrics.len(), "line"))
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                ),
-            };
-            // Which it is decides how far to trust a cue that reads oddly: a
-            // recogniser's words are a machine's guess at a vocal and go wrong
-            // in ways that still read like lyrics, where a server's are what
-            // somebody wrote down.
-            if !track.lyrics.is_empty() && !track.words_from.label().is_empty() {
-                ui.label(
-                    RichText::new(track.words_from.label())
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                )
-                .on_hover_text(match track.words_from {
-                    crate::library::WordsFrom::Recogniser => {
-                        "Read off this track's own vocal stem by the recogniser."
-                    }
-                    crate::library::WordsFrom::Server => {
-                        "Looked up on a lyrics server under this track's artist and title, and \
-                         placed against its stem."
-                    }
-                    crate::library::WordsFrom::Beside => {
-                        "Read out of a lyric file sitting next to the track."
-                    }
-                    crate::library::WordsFrom::ByHand => {
-                        "Typed or corrected here, which nothing overwrites on its own."
-                    }
-                    crate::library::WordsFrom::Unsaid => "",
-                });
-            }
-            // What the recogniser thought of its own answer. Shown only when
-            // it is poor, because the useful case is the one where the words
-            // read like a lyric and are not one: a transcript nobody doubts
-            // places cues exactly as confidently as a transcript that is
-            // right, and until now there was nothing on screen to tell them
-            // apart.
-            if let Some(sure) = track.heard_surely.filter(|sure| *sure < POORLY_HEARD) {
-                ui.label(
-                    RichText::new(format!(
-                        "heard poorly \u{2014} {:.0}% sure, so these words may not be the words",
-                        sure * 100.0
-                    ))
-                    .color(theme::amber())
-                    .size(theme::SMALL),
-                )
-                .on_hover_text(
-                    "What the recogniser made of its own answer. A low score usually means it \
-                     wrote plausible words it did not hear, which read like a lyric and cue \
-                     like one.",
-                );
-            }
-            // The words themselves, which until now were kept and never
-            // shown: a line count, a provenance and four repeated lines, and
-            // the lyric they were all drawn from nowhere on screen. What
-            // reaches a player is a comment shortened to fit a four-kilobyte
-            // row, so the collection is the only place the whole thing is.
-            if let Some(height) = lyrics_height {
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("the-words")
-                    .max_height(height)
-                    // As tall as it says whatever room is left: in this egui a
-                    // scroll area inside the inspector's own is otherwise cut
-                    // to what is left of the window below it, which on a
-                    // track low in the inspector made opening it out do
-                    // nothing at all. It still shrinks to a short lyric.
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for line in &track.lyrics {
-                            let said = line.text.trim();
-                            if said.is_empty() {
-                                continue;
-                            }
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                // The time is the control, not the line: a
-                                // lyric sheet whose every line is a button is
-                                // a lyric sheet nobody can select text in.
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(time_text(line.start_ms))
-                                                .font(theme::mono(9.5))
-                                                .color(theme::dim()),
-                                        )
-                                        .sense(egui::Sense::click()),
-                                    )
-                                    .on_hover_text("Go to this line")
-                                    .clicked()
-                                {
-                                    self.pending.push(Pending::GoTo {
-                                        id: track.id,
-                                        time_ms: line.start_ms,
-                                    });
-                                }
-                                ui.label(
-                                    RichText::new(said).color(theme::text()).size(theme::SMALL),
-                                );
-                            });
-                        }
-                    });
-            }
-
-            // And why the cues are where they are. The pass that places them
-            // says all this as it goes and used to say it only to the log,
-            // which is a record that lasts until the next thing is logged.
-            if !track.words_decided.is_empty() {
-                ui.add_space(14.0);
-                let height = expandable_pane_label(
-                    ui,
-                    "Cue Analysis",
-                    &mut self.decided_expanded,
-                    &theme::mono(9.5),
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt("what-the-words-decided")
-                    .max_height(height)
-                    // See the lyric sheet's.
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for line in &track.words_decided {
-                            ui.label(
-                                RichText::new(line)
-                                    .font(theme::mono(9.5))
-                                    // The indented lines are the ranking under
-                                    // a heading; the rest are what it did.
-                                    .color(match line.starts_with("  ") {
-                                        true => theme::dim(),
-                                        false => theme::text(),
-                                    }),
-                            );
-                        }
-                    });
-            }
-
-            if !track.refrains.is_empty() {
-            // Every line it comes back to, scrolled rather than the first four,
-            // most often first so the lines worth seeing are the ones in view
-            // without scrolling. Below the account of the cues rather than
-            // above it: the lyric sheet is what is read first, and why the cues
-            // are where they are is what is read next.
-            ui.add_space(14.0);
-            pane_label(ui, "Lyric Frequencies");
-            egui::ScrollArea::vertical()
-                .id_salt("what-it-keeps-saying")
-                .max_height(WORDS_HEIGHT)
-                // See the lyric sheet's.
-                .min_scrolled_height(WORDS_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-            for refrain in &track.refrains {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}\u{d7}", refrain.times()))
-                            .font(theme::mono(10.0))
-                            .color(theme::amber()),
-                    );
-                    // Clickable, because the use for a line you recognise is
-                    // getting to where it lands.
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(&refrain.text)
-                                    .color(theme::text())
-                                    .size(theme::SMALL),
-                            )
-                            .wrap()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("Go to where this line first lands")
-                        .clicked()
-                    {
-                        // Takes the deck with it, the same as clicking a cue:
-                        // a line you half remember is one an ear settles
-                        // faster than an eye.
-                        if let Some(&at) = refrain.at.first() {
-                            self.pending.push(Pending::GoTo { id: track.id, time_ms: at });
-                        }
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        refrain
-                            .at
-                            .iter()
-                            .map(|at| time_text(*at))
-                            .collect::<Vec<_>>()
-                            .join(" \u{b7} "),
-                    )
-                    .font(theme::mono(9.5))
-                    .color(theme::dim()),
-                );
-            }
-                });
-            }
-
-            ui.add_space(14.0);
-            pane_label(ui, "Tags");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for tag in &track.tags {
-                    // The chip is the remove control: a separate × per tag
-                    // doubles the number of things in a crowded panel, and a
-                    // tag put back is one click either way.
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tag).size(theme::SMALL).color(theme::text()),
-                            )
-                            .fill(theme::booth_2()),
-                        )
-                        .on_hover_text("Remove")
-                        .clicked()
-                    {
-                        self.pending.push(Pending::RemoveTag(track.id, tag.clone()));
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let room = ui.available_width() - room_beside(ui, "Add");
-                let entry = ui.add(
-                    egui::TextEdit::singleline(&mut self.tag_entry)
-                        .desired_width(room)
-                        .font(theme::sans(theme::BODY))
-                        .hint_text(RichText::new("add a tag").color(theme::dim())),
-                );
-                let entered = entry.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let added = ui
-                    .button("Add")
-                    .on_hover_text("Put this tag on the track. Enter does the same.")
-                    .clicked();
-                if (entered || added) && !self.tag_entry.trim().is_empty() {
-                    self.pending.push(Pending::AddTag(track.id, self.tag_entry.trim().to_string()));
-                }
-            });
-            // The tags already in use, as one click each: a vocabulary that
-            // drifts into `peak`, `Peak` and `peaktime` is a vocabulary that
-            // cannot be queried.
-            let known = self.known_tags();
-            let unused: Vec<&String> =
-                known.iter().filter(|tag| !track.tags.contains(tag)).take(8).collect();
-            if !unused.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for tag in unused {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(tag).size(theme::SMALL).color(theme::dim()),
-                                )
-                                .fill(theme::booth()),
-                            )
-                            .clicked()
-                        {
-                            self.pending.push(Pending::AddTag(track.id, tag.clone()));
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(14.0);
-            pane_label(ui, "Harmonic neighbours");
-            let neighbours: Vec<(u32, String)> = self
-                .library
-                .tracks
-                .iter()
-                .filter(|other| {
-                    other.id != track.id
-                        && !track.key.is_empty()
-                        && query::mixes_with(&track.key, &other.key)
-                        && (other.bpm - track.bpm).abs() < 6.0
-                })
-                .take(5)
-                .map(|other| (other.id, format!("{} — {}", other.artist, other.title)))
-                .collect();
-            if neighbours.is_empty() {
-                ui.label(
-                    RichText::new("none in key and in range")
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                );
-            }
-            for (id, name) in neighbours {
-                if ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(name).color(theme::text()).size(theme::SMALL),
-                        )
-                        .sense(egui::Sense::click()),
-                    )
-                    .clicked()
-                {
-                    self.pending.push(Pending::Select(id));
-                }
-            }
-        });
-
-        self.editing = Some(edit);
     }
 
     /// Carry out what the panels asked for.
@@ -18684,27 +18081,6 @@ fn expandable_pane_label(ui: &mut Ui, text: &str, expanded: &mut bool, row: &egu
     }
 }
 
-/// A caption at the start of a line in the panel about a track, all of them as
-/// wide as each other so that what they caption lines up.
-fn caption(ui: &mut Ui, label: &str) -> egui::Response {
-    const WIDE: f32 = 60.0;
-    let text = RichText::new(theme::label_text(label)).color(theme::dim()).size(theme::SMALL);
-    let from = ui.cursor().left();
-    let caption = ui.add(egui::Label::new(text).selectable(false));
-    ui.add_space((from + WIDE - caption.rect.right()).max(0.0));
-    caption
-}
-
-/// One thing that is known about a track, or that it is not.
-fn detail(ui: &mut Ui, label: &str, value: &str, known: bool) -> egui::Response {
-    ui.horizontal(|ui| {
-        caption(ui, label);
-        let ink = if known { theme::text() } else { theme::dim() };
-        ui.add(egui::Label::new(RichText::new(value).color(ink)).truncate())
-    })
-    .inner
-}
-
 /// The folder a file is in, from home where it is under it.
 fn folder_of(path: &Path) -> String {
     let folder = path.parent().unwrap_or(path);
@@ -18712,6 +18088,17 @@ fn folder_of(path: &Path) -> String {
     match home.and_then(|home| folder.strip_prefix(home).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => folder.display().to_string(),
+    }
+}
+
+/// A saved hot loop starts looping from either the deck or the inspector.
+fn jump_to_cue(id: u32, cue: &crate::library::CueMark) -> Pending {
+    let letter = cue.letter;
+    match cue.loop_end_ms {
+        Some(end_ms) if letter != 0 && end_ms > cue.time_ms => {
+            Pending::LoopDeck { id, letter, time_ms: cue.time_ms, end_ms }
+        }
+        _ => Pending::GoTo { id, time_ms: cue.time_ms },
     }
 }
 
@@ -25278,6 +24665,8 @@ mod tests {
                         .with_size(egui::vec2(360.0, 1600.0))
                         .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
                     harness.run();
+                    harness.get_by_label("Lyrics").click();
+                    harness.run();
                     harness.get_by_label("Find lyrics again").click();
                     harness.run();
 
@@ -26422,12 +25811,11 @@ mod tests {
                     app.rebuild();
                     app.selected = Some(id);
 
-                    // Tall, because the words sit below the tags and the file
-                    // in a scroll area, and what a default-sized harness
-                    // clips is not in the tree to be found.
                     let mut harness = Harness::builder()
                         .with_size(egui::vec2(360.0, 1600.0))
                         .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+                    harness.run();
+                    harness.get_by_label("Lyrics").click();
                     harness.run();
                     harness.get_by_label_contains("heard off the stem");
                     harness.get_by_label_contains("heard poorly");
@@ -26567,6 +25955,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_200.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             for (button, wanted) in [
                 ("Copy lyrics", "hold me closer now\nnothing here but us"),
@@ -26597,6 +25987,8 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 1_200.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
             use egui_kittest::kittest::NodeT;
             let disabled = |label: &str| harness.get_by_label(label).accesskit_node().is_disabled();
@@ -26659,6 +26051,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_600.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             // By the count beside each line, not by the line: the lyric
             // sheet below this panel lists every line of the track, so
@@ -26684,6 +26078,8 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
 
             // `query_all`, because the hook line is quoted in the account of
@@ -26731,13 +26127,16 @@ mod tests {
             // What was missed: the toggle toggled and the panel stayed the
             // size it was, because a scroll area inside the inspector's own is
             // cut to what is left of the window. So this measures the panel
-            // and not the toggle — by how far the tags under it move — in a
+            // and not the toggle — by how far the frequencies below move — in a
             // window too short to hold it, which is the case that failed.
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 900.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), with_a_long_lyric("expand"));
             harness.run();
-            let under = |harness: &Harness<'_, App>| harness.get_by_label("Add").rect().top();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
+            let under =
+                |harness: &Harness<'_, App>| harness.get_by_label("Lyric Frequencies").rect().top();
             let row = |font: egui::FontId| {
                 let ctx = egui::Context::default();
                 let mut height = 0.0;
@@ -26791,10 +26190,12 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_600.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), with_a_long_lyric("order"));
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
             let top =
                 |heading: &str| harness.get_by_label(&theme::label_text(heading)).rect().top();
             let (lyrics, analysis, frequencies) =
-                (top("Lyrics"), top("Cue Analysis"), top("Lyric Frequencies"));
+                (top("Transcript"), top("Cue Analysis"), top("Lyric Frequencies"));
             assert!(
                 lyrics < analysis && analysis < frequencies,
                 "{lyrics} {analysis} {frequencies}"
@@ -26807,6 +26208,8 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
             harness.get_by_label_contains("0:44.00").click();
             harness.run();
@@ -26826,6 +26229,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             harness.get_by_label_contains("hook:");
         }
@@ -26837,11 +26242,10 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
-            // Headings are drawn spaced out in capitals, so they are looked for
-            // as drawn: asked for as written, these two could never be found.
-            // The lyrics heading stays, over the button that finds the words.
-            harness.get_by_label(&theme::label_text("Lyrics"));
+            harness.get_by_label("Transcript");
             harness.get_by_label_contains("the words have not been read");
             assert!(harness.query_by_label(&theme::label_text("Cue Analysis")).is_none());
             assert!(harness.query_by_label(&theme::label_text("Lyric Frequencies")).is_none());
@@ -26859,6 +26263,8 @@ mod tests {
                 |ui, app: &mut App| app.inspector(ui),
                 inspecting("lookup", "/music/02 Tension.m4a"),
             );
+            harness.run();
+            harness.get_by_label("Edit details").click();
             harness.run();
 
             // What arriving at a fingerprint match does: write the names into
@@ -26884,6 +26290,8 @@ mod tests {
                 |ui, app: &mut App| app.inspector(ui),
                 inspecting("typing", "/music/02 Tension.m4a"),
             );
+            harness.run();
+            harness.get_by_label("Edit details").click();
             harness.run();
             // Focused first: typing goes wherever the keyboard is, and a frame
             // has to pass for the field to have it.
@@ -28149,6 +27557,8 @@ mod tests {
                     .with_size(egui::vec2(400.0, 1200.0))
                     .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
                 harness.step();
+                harness.get_by_label("Edit details").click();
+                harness.run();
                 harness.get_by_label_contains(said);
             }
         }
@@ -28241,6 +27651,8 @@ mod tests {
 
             let mut harness = Harness::new_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
             // `query_all` for the line and the time: the lyric sheet below
             // this panel shows the same words and the same moments, which is
             // the point of having both and not a clash. What is unique to
@@ -28267,6 +27679,8 @@ mod tests {
             app.rebuild();
 
             let mut harness = Harness::new_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
             harness.get_by_label_contains("the words have not been read");
         }
