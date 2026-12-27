@@ -1023,6 +1023,45 @@ lines, not about the moments: a fix for a tempo that quietly threw away the cue
 set would be a fix nobody could afford to press. Re-cue from the words or the
 arrangement afterwards if the moments moved too.
 
+### Where time is counted from
+
+A line of the grid, a cue and the end of a phrase are all so many milliseconds
+into the track, and into it is counted from **where a player starts playing the
+file**. That is not where the sound starts. An mp3 opens with a stretch of
+nothing that the encoder put there, and one LAME made has a whole frame before
+that, holding its header. The decoder here takes both off, which is right for
+the sound and for any file made from it. rekordbox takes neither off a LAME
+file, and only the header off one FFmpeg made.
+
+How far apart that leaves the two was measured, by laying the waveforms
+rekordbox had stored for a collection over the sound of the same files:
+
+| The file says it was made by | Files | rekordbox starts before the sound by |
+|---|---|---|
+| LAME, 3.97 to 3.100 | 34 | 2,257 samples: 51 ms |
+| FFmpeg, `Lavc57` to `Lavc61` | 54 | 1,105 samples: 25 ms |
+| nothing | 118 | nothing, on all but one of them |
+
+So that much silence is put back in front of an mp3 before it is measured,
+drawn or played, and one number means one moment everywhere: here, in
+rekordbox, and on a stick. A stem is counted from where its record starts,
+whatever its own file has in front of it. The players are taken to count as
+rekordbox does, because they play its grids and cues on the same files; that
+has not been tried on one. AAC was not measured, and is as it was.
+
+**A collection from before this is brought round when it is opened**, once.
+Until then what was measured here was counted from the sound, while a grid
+taken from rekordbox was counted as rekordbox does, so its lines were drawn 25
+or 51 ms after the kicks and the cues of an analysis sat that far ahead of the
+lines. What was measured here moves by what its own file has in front of it,
+which leaves it exactly where it was in the sound. What came from rekordbox was
+right, and stays, and so does a cue put by hand on one of its lines. The
+collection as it was is copied to `library-before-players-clock.json` beside
+the one that is moved.
+
+The next sync writes the analysis files of every mp3 again, because the
+waveform on the stick starts in the wrong place too.
+
 ### What the collection keeps of a grid
 
 An even grid is a tempo and a downbeat, and that is all the collection stores

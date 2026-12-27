@@ -1540,9 +1540,18 @@ impl App {
         theme::install(&cc.egui_ctx);
         let library_path = Library::default_path();
         let (mut library, status) = match Library::load(&library_path) {
-            Ok(library) => {
+            Ok(mut library) => {
                 let count = library.tracks.len();
-                (library, format!("{count} tracks"))
+                // Before anything is drawn from it, or compared with it when
+                // it is next saved.
+                let status = match crate::timeline::bring_all_round(&mut library, &library_path) {
+                    0 => format!("{count} tracks"),
+                    moved => format!(
+                        "{count} tracks. {} now line up with rekordbox and the players.",
+                        plural(moved, "track")
+                    ),
+                };
+                (library, status)
             }
             // A collection that will not parse must not be replaced with an
             // empty one; the window opens on a scratch library and says so.
@@ -3368,7 +3377,8 @@ impl App {
             let Some(track) = self.library.get(*id) else { continue };
             for companion in self.library.companions(track) {
                 if let Some(sources) = picture_sources(&companion) {
-                    drawing.push(job::Drawable { id: companion.id, sources });
+                    let record = companion.path.clone();
+                    drawing.push(job::Drawable { id: companion.id, sources, record });
                 }
             }
         }
@@ -5490,6 +5500,16 @@ impl App {
         self.precise_cue_tracks(&waiting, again);
     }
 
+    /// Count a track from where the players do, if it was opened before that
+    /// could be told: see [`crate::timeline`].
+    fn bring_round(&mut self, id: u32) {
+        let history = crate::versions::folder(self.saver.path());
+        let Some(track) = self.library.get_mut(id) else { return };
+        if crate::timeline::bring_round(track, &history) {
+            self.prep_changed(id);
+        }
+    }
+
     /// What a levelled track becomes. Split out of `collect` because the
     /// outcomes differ in what they invalidate, and the difference is the
     /// whole point of the setting — a test can say so without a running job.
@@ -5508,7 +5528,12 @@ impl App {
             // of analysis to arrive back at the same answers.
             Outcome::Written(copies) => {
                 crate::info!("#{id} levelled into {}", copies.path.display());
+                self.bring_round(id);
                 if let Some(track) = self.library.get_mut(id) {
+                    // The copy holds the sound and none of what an mp3 has in
+                    // front of it, so a player starts nearer to the music.
+                    let ms = |path| booth_cli::audio::decode::lead_in(path).ms();
+                    crate::timeline::shift(track, ms(&copies.path) - ms(&track.path));
                     track.format = match track.path == copies.path {
                         true => track.format.clone(),
                         false => "flac".into(),
@@ -5666,6 +5691,9 @@ impl App {
                         sound.rate,
                         sound.channels
                     );
+                    // Its file was not to be had when the collection was opened,
+                    // and is now.
+                    self.bring_round(crate::library::family(id));
                     if let Some(player) = &mut self.player {
                         player.load(id, sound);
                         let from_the_top = self.from_the_top.take() == Some(id);
@@ -5936,6 +5964,9 @@ impl App {
                         analyzed.cues.len(),
                         if analyzed.genre.is_empty() { "none" } else { &analyzed.genre }
                     );
+                    // What it is about to be added to, first, or it would have
+                    // cues on two clocks.
+                    self.bring_round(analyzed.id);
                     let cued = self
                         .library
                         .get_mut(analyzed.id)
@@ -5973,6 +6004,7 @@ impl App {
                 }
                 Update::Regridded { id, bpm, grid_confidence, has_grid, beats, beat_ms } => {
                     crate::debug!("re-measured #{id}: {bpm:.2} BPM, {beats} beats");
+                    self.bring_round(id);
                     // The six fields the measurement is allowed to touch. The
                     // cues, the phrases and the key are deliberately not here:
                     // see `App::regrid`.
@@ -10200,7 +10232,11 @@ impl App {
                 // which would measure the half of it that has been written.
                 None if !self.foreground_busy() && !self.rendering(track) => {
                     self.re_enveloped.insert(track.id);
-                    self.start(Job::StemEnvelopes { id: track.id, kit: track.stems.clone() });
+                    self.start(Job::StemEnvelopes {
+                        id: track.id,
+                        kit: track.stems.clone(),
+                        record: track.path.clone(),
+                    });
                 }
                 None => {}
             }
@@ -10238,7 +10274,12 @@ impl App {
                 {
                     if let Some(sources) = sources {
                         self.remeasured.insert(track.id);
-                        self.start(Job::Draw(vec![job::Drawable { id: track.id, sources }]));
+                        let record = track.path.clone();
+                        self.start(Job::Draw(vec![job::Drawable {
+                            id: track.id,
+                            sources,
+                            record,
+                        }]));
                     }
                 }
                 None => {}
@@ -10540,7 +10581,7 @@ impl App {
         }
         self.from_the_top = None;
         self.loading = Some((id, true));
-        self.start(Job::Decode { id, sources });
+        self.start(Job::Decode { id, sources, record: track.path.clone() });
         if let Some(secs) = from_secs {
             // Remembered for when it lands: the deck cannot be seeked to a
             // position in a track it has not been given yet.
@@ -21669,7 +21710,11 @@ mod tests {
                 // rendered, because the decode waited behind the separation.
                 let mut app = app("lanes-decode");
                 let render = hold(&mut app, Queue::Long);
-                app.start(Job::Decode { id: 7, sources: vec![PathBuf::from("/nowhere.flac")] });
+                app.start(Job::Decode {
+                    id: 7,
+                    sources: vec![PathBuf::from("/nowhere.flac")],
+                    record: PathBuf::from("/nowhere.flac"),
+                });
 
                 assert!(app.running(), "the render stopped");
                 assert!(app.foreground_busy(), "the decode is waiting rather than running");
@@ -21683,8 +21728,8 @@ mod tests {
             fn of_two_tracks_asked_for_in_a_row_only_the_second_is_decoded() {
                 let mut app = app("lanes-latest");
                 let busy = hold(&mut app, Queue::Foreground);
-                app.start(Job::Decode { id: 1, sources: Vec::new() });
-                app.start(Job::Decode { id: 2, sources: Vec::new() });
+                app.start(Job::Decode { id: 1, sources: Vec::new(), record: PathBuf::new() });
+                app.start(Job::Decode { id: 2, sources: Vec::new(), record: PathBuf::new() });
 
                 let waiting: Vec<u32> = app
                     .foreground_queued
@@ -21711,7 +21756,11 @@ mod tests {
                 settle(&mut app);
                 assert_eq!(app.loading, Some((7, true)), "a background finish cancelled the load");
 
-                app.start(Job::Decode { id: 7, sources: vec![PathBuf::from("/nowhere.flac")] });
+                app.start(Job::Decode {
+                    id: 7,
+                    sources: vec![PathBuf::from("/nowhere.flac")],
+                    record: PathBuf::from("/nowhere.flac"),
+                });
                 settle(&mut app);
                 assert_eq!(app.loading, None, "the decode failed and the deck is still waiting");
             }
@@ -21744,7 +21793,11 @@ mod tests {
                 };
 
                 let mut app = app("lanes-measured");
-                app.start(Job::Decode { id: 1, sources: vec![records[0].clone()] });
+                app.start(Job::Decode {
+                    id: 1,
+                    sources: vec![records[0].clone()],
+                    record: records[0].clone(),
+                });
                 let alone = wait(&mut app);
 
                 let genre = crate::config::Genre { enabled: true, ..Default::default() };
@@ -21758,7 +21811,11 @@ mod tests {
                     octaves: Default::default(),
                 });
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                app.start(Job::Decode { id: 1, sources: vec![records[0].clone()] });
+                app.start(Job::Decode {
+                    id: 1,
+                    sources: vec![records[0].clone()],
+                    record: records[0].clone(),
+                });
                 let beside = wait(&mut app);
                 let still_working = app.running();
                 settle(&mut app);
@@ -21793,7 +21850,11 @@ mod tests {
                 records.sort();
                 let decode = |app: &mut App| {
                     let started = std::time::Instant::now();
-                    app.start(Job::Decode { id: 1, sources: vec![records[1].clone()] });
+                    app.start(Job::Decode {
+                        id: 1,
+                        sources: vec![records[1].clone()],
+                        record: records[1].clone(),
+                    });
                     while app.foreground.is_some() {
                         app.collect();
                         std::thread::sleep(std::time::Duration::from_millis(5));

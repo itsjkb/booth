@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Playing a recording from the best file there is of it.
 //!
 //! The collection often has one recording in several files, and they are not
@@ -29,12 +30,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use booth_cli::audio::{decode::decode_file, resample::resample, Audio};
+use booth_cli::audio::decode::{decode_file, lead_in};
+use booth_cli::audio::{resample::resample, Audio};
 use booth_cli::quality::{Low, Quality};
 use booth_cli::recording::{Same, Summary, LENGTH_ROOM};
 use serde::{Deserialize, Serialize};
 
 use crate::library::{now, plural, Field, Library, Role, Side, StemKit, Track, Written};
+use crate::timeline::{shift, STILL_MS};
 
 /// What listening to a track's file found, and which file that was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -333,7 +336,12 @@ fn lay(from: &Copy, to: &Copy) -> Result<Laid> {
             laid
         }
     };
-    laid.context("they do not line up, so they are not the same recording throughout")
+    let laid =
+        laid.context("they do not line up, so they are not the same recording throughout")?;
+    // Laid by their sound, which is what is kept. A position is counted from
+    // where a player starts, and that is its own distance ahead in each.
+    let further = lead_in(&to.path).ms() - lead_in(&from.path).ms();
+    Ok(Laid { later_ms: laid.later_ms + further, ..laid })
 }
 
 /// How much later the sound of `a` comes in `b`, in milliseconds.
@@ -441,36 +449,6 @@ impl Done {
         } else {
             &self.from
         }
-    }
-}
-
-/// A shift smaller than this is not one anybody hears or a player stores.
-const STILL_MS: f64 = 1.0;
-
-/// Move everything placed in time.
-fn shift(track: &mut Track, later_ms: f64) {
-    if later_ms.abs() < STILL_MS {
-        return;
-    }
-    let moved = |ms: &mut u32| *ms = (f64::from(*ms) + later_ms).round().max(0.0) as u32;
-    track.beat_ms.iter_mut().chain(&mut track.beat_marks).for_each(moved);
-    track.downbeat_ms.iter_mut().for_each(moved);
-    for phrase in &mut track.phrases {
-        moved(&mut phrase.start_ms);
-        moved(&mut phrase.end_ms);
-    }
-    for cue in &mut track.cues {
-        moved(&mut cue.time_ms);
-        cue.loop_end_ms.iter_mut().for_each(moved);
-    }
-    for line in &mut track.lyrics {
-        moved(&mut line.start_ms);
-        moved(&mut line.end_ms);
-    }
-    track.refrains.iter_mut().flat_map(|refrain| &mut refrain.at).for_each(moved);
-    for (start, end) in &mut track.sounds {
-        moved(start);
-        moved(end);
     }
 }
 

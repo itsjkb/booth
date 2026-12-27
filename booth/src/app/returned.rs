@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! What a stick brought back changed: the line that says so, and the sheet
 //! that lists it.
 //!
@@ -315,7 +316,8 @@ impl App {
             if news.is_empty() {
                 continue;
             }
-            returned::apply(track, &one.was, &news);
+            let was = crate::timeline::version_now(&one.was, track, None);
+            returned::apply(track, &was, &news);
             ids.push(one.id);
             // The stick still has its own version, so it is owed this one.
             let drive = self.library.drives.iter_mut().find(|d| d.path == one.root);

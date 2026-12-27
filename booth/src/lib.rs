@@ -49,6 +49,7 @@ pub mod swap;
 pub mod sync;
 pub mod telemetry;
 pub mod theme;
+pub mod timeline;
 pub mod to_trash;
 pub mod verify;
 pub mod versions;

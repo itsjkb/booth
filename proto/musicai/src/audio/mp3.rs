@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Reading the frame structure of an MP3, to build a seek index.
 //!
 //! A variable-bitrate MP3 has no fixed relationship between a moment in the
@@ -54,6 +55,64 @@ impl SeekIndex {
             stub
         }
     }
+}
+
+/// The samples in the frame LAME puts in front of the sound to hold its header,
+/// or 0 for a file with no such frame.
+///
+/// `head` is the file from its first frame on. LAME's own and nobody else's:
+/// FFmpeg writes the same frame under its own name and rekordbox passes over
+/// that one, see [`super::decode::lead_in`].
+pub fn lame_frame(head: &[u8]) -> u32 {
+    let Some((at, frame)) =
+        (0..head.len().min(8192)).find_map(|at| parse_frame(head, at).map(|frame| (at, frame)))
+    else {
+        return 0;
+    };
+    // The header sits past the side information, whose length depends on the
+    // version and on whether there are two channels.
+    let version_one = head[at + 1] & 0b0000_1000 != 0;
+    let mono = head[at + 3] >> 6 == 0b11;
+    let side = match (version_one, mono) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 17,
+        (false, true) => 9,
+    };
+    let word = |from: usize| head.get(from..from + 4);
+    let tag = at + 4 + side;
+    if !matches!(word(tag), Some(b"Xing" | b"Info")) {
+        return 0;
+    }
+    let Some(flags) = word(tag + 4) else { return 0 };
+    // Four fields that may each be there or not come before the encoder's name.
+    let fields = [(1, 4), (2, 4), (4, 100), (8, 4)];
+    let skipped: usize =
+        fields.iter().filter(|(bit, _)| flags[3] & bit != 0).map(|(_, long)| long).sum();
+    match word(tag + 8 + skipped) {
+        Some(b"LAME") => frame.samples,
+        _ => 0,
+    }
+}
+
+/// The start of an MP3 from its first frame on, past the tags in front of it.
+/// Enough of it to hold the header frame, and no more.
+pub fn head(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let mut at = 0u64;
+    let mut tag = [0u8; 10];
+    // One tag can follow another, where a program added its own instead of
+    // changing the one that was there.
+    while file.read_exact(&mut tag).is_ok() && &tag[..3] == b"ID3" {
+        let footer = if tag[5] & 0b0001_0000 != 0 { 10 } else { 0 };
+        at += 10 + footer + tag[6..].iter().fold(0, |size, b| size << 7 | u64::from(b & 0x7f));
+        file.seek(SeekFrom::Start(at))?;
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut head = Vec::new();
+    file.take(16 * 1024).read_to_end(&mut head)?;
+    Ok(head)
 }
 
 /// Samples of audio in one frame, which depends on the MPEG version and layer.
@@ -317,6 +376,52 @@ mod tests {
         }
         starts.push(data.len());
         (data, starts)
+    }
+
+    /// An Info header in the first frame of a stream, under an encoder's name.
+    fn with_header(encoder: &[u8], mono: bool) -> Vec<u8> {
+        let (mut data, _) = stream(&[128; 4]);
+        let side = if mono { 17 } else { 32 };
+        if mono {
+            data[3] |= 0b1100_0000;
+        }
+        // Every optional field there: frames, bytes, seek table and quality.
+        let tag = 4 + side;
+        data[tag..tag + 8].copy_from_slice(b"Info\0\0\0\x0f");
+        let name = tag + 8 + 4 + 4 + 100 + 4;
+        data[name..name + encoder.len()].copy_from_slice(encoder);
+        data
+    }
+
+    #[test]
+    fn only_lames_header_frame_is_one_the_players_play() {
+        for mono in [false, true] {
+            assert_eq!(lame_frame(&with_header(b"LAME3.99r", mono)), 1152, "mono: {mono}");
+            assert_eq!(lame_frame(&with_header(b"Lavc61.19", mono)), 0, "mono: {mono}");
+        }
+        assert_eq!(lame_frame(&stream(&[128; 4]).0), 0, "no header at all");
+        assert_eq!(lame_frame(b""), 0);
+        assert_eq!(lame_frame(b"\xff\xfb\x90"), 0, "a file that stops in its first frame");
+    }
+
+    #[test]
+    fn the_first_frame_is_found_past_one_tag_after_another() {
+        let path = std::env::temp_dir().join(format!("booth-two-tags-{}.mp3", std::process::id()));
+        // 300 bytes of tag and then 20, the second with a footer after it.
+        let tag = |size: u8, more: u8, flags: u8| {
+            let mut tag = vec![b'I', b'D', b'3', 4, 0, flags, 0, 0, more, size];
+            tag.resize(10 + usize::from(more) * 128 + usize::from(size), 0);
+            tag
+        };
+        let mut file = tag(44, 2, 0);
+        file.extend(tag(20, 0, 0b0001_0000));
+        file.extend([0; 10]);
+        file.extend(with_header(b"LAME3.100", false));
+        std::fs::write(&path, &file).unwrap();
+        let head = head(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(&head[..2], &[0xff, 0xfb]);
+        assert_eq!(lame_frame(&head), 1152);
     }
 
     #[test]

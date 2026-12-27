@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Writing [`Audio`] back out as wav, flac or mp3.
 
 use std::path::Path;
@@ -280,8 +281,8 @@ fn encode_mp3(audio: &Audio, opts: &EncodeOptions) -> Result<(Vec<u8>, WriteRepo
 
     // The Xing/LAME frame, which carries the seek table a VBR file needs. LAME
     // can only fill it in once it knows the whole file, so it hands it over at
-    // the end and it is spliced in — after any ID3v2 block and before the audio,
-    // which is where a decoder looks for it.
+    // the end — to go after any ID3v2 block and before the audio, which is
+    // where a decoder looks for it.
     //
     // Without this a player scrubbing a VBR file interpolates from the file
     // size, and a hot cue lands somewhere other than where it was set.
@@ -290,11 +291,14 @@ fn encode_mp3(audio: &Audio, opts: &EncodeOptions) -> Result<(Vec<u8>, WriteRepo
         let mut tag = Vec::with_capacity(tag_size);
         if encoder.lame_tag_encode_to_vec(&mut tag).is_some() {
             let boundary = encoder.id3v2_tag_size().min(out.len());
-            let mut spliced = Vec::with_capacity(out.len() + tag.len());
-            spliced.extend_from_slice(&out[..boundary]);
-            spliced.extend_from_slice(&tag);
-            spliced.extend_from_slice(&out[boundary..]);
-            out = spliced;
+            // LAME leaves an empty frame there for it to be written over. Put
+            // in front of that one, it made a frame of silence of it, and the
+            // whole of the sound 26 ms late.
+            let kept = match out.get(boundary..boundary + tag.len()) {
+                Some([_, _, _, _, frame @ ..]) if frame.iter().all(|byte| *byte == 0) => tag.len(),
+                _ => 0,
+            };
+            out.splice(boundary..boundary + kept, tag);
         }
     }
 

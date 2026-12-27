@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Reading the analysis files back off a drive.
 //!
 //! [`crate::export::anlz`] writes these. This reads them, for the one job that
@@ -38,6 +39,16 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    /// The same positions for a file whose sound comes `ms` later. The
+    /// structure is in beats, and moves with them.
+    pub fn later_by(&mut self, ms: f64) {
+        if ms.abs() < 1.0 {
+            return;
+        }
+        self.grid = self.grid.later_by(ms);
+        self.cues = self.cues.iter().map(|cue| cue.later_by(ms)).collect();
+    }
+
     /// Fold a second file's sections into this one.
     ///
     /// The `.EXT` is read after the `.DAT` and wins where they overlap: it

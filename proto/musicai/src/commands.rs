@@ -10,7 +10,7 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 
 use crate::analysis;
-use crate::audio::decode::decode_file;
+use crate::audio::decode::{as_played, decode_file, lead_in, lead_of_our_mp3};
 use crate::audio::encode::{write_file, Codec, EncodeOptions};
 use crate::audio::mp3::SeekIndex;
 use crate::cli::{
@@ -105,7 +105,7 @@ pub fn anlz(args: &AnlzArgs, reporter: &dyn Reporter) -> Result<()> {
 }
 
 fn write_analysis(args: &AnlzArgs, path: &Path) -> Result<Vec<String>> {
-    let audio = decode_file(path)?;
+    let audio = as_played(path)?;
     let waveforms = waveform::analyze(&audio);
     let listened = analysis::analyze_drawn(&audio, args.bpm, &waveforms.band_detail);
     if !listened.found_beats() {
@@ -1448,7 +1448,7 @@ impl Analyses {
         if let Some(done) = self.0.lock().ok().and_then(|cache| cache.get(path).cloned()) {
             return Ok(done);
         }
-        let audio = decode_file(path)?;
+        let audio = as_played(path)?;
         let listened: Shared = std::sync::Arc::new(analysis::analyze_at(&audio, bpm));
         if let Ok(mut cache) = self.0.lock() {
             cache.insert(path.to_path_buf(), Shared::clone(&listened));
@@ -1478,7 +1478,7 @@ fn prepare(
     }
 
     let began = std::time::Instant::now();
-    let audio = decode_file(path)?;
+    let mut audio = decode_file(path)?;
     report::detail(
         reporter,
         format!(
@@ -1569,6 +1569,18 @@ fn prepare(
         .map(|(_, prep)| prep)
         .filter(|prep| !prep.is_empty());
 
+    // Where a player will start counting in the file that goes on, which every
+    // position written beside it is counted from. It is the same place as in
+    // the file they were counted on unless this is another one: a stem of it,
+    // or an mp3 made of it below.
+    let plays = match recode {
+        true => lead_of_our_mp3(args.player.mp3_rate_from(audio.sample_rate)),
+        false => lead_in(path),
+    };
+    let further = plays.ms() - lead_in(source).ms();
+    let supplied = supplied.map(|prep| prep.later_by(further));
+    let supplied = supplied.as_ref();
+
     // A tempo the collection is sure of is passed to the tracker, which still
     // tracks the beats rather than assuming them: a tempo says how far apart
     // they are, not where they fall.
@@ -1607,12 +1619,12 @@ fn prepare(
             let first = (f64::from(*first) % bar).round() as u32;
             BeatGrid::constant(*bpm, first, (audio.duration_secs() * 1000.0) as u32)
         }
-        _ => listened.grid.clone(),
+        _ => listened.grid.later_by(further),
     };
     let beat_ms: Vec<u32> = grid.beats.iter().map(|beat| beat.time_ms).collect();
     let cues = match supplied {
         Some(prep) if !prep.cues.is_empty() => prep.cues.clone(),
-        _ => listened.cues.clone(),
+        _ => listened.cues.iter().map(|cue| cue.later_by(further)).collect(),
     };
     let structure = match supplied {
         Some(prep) if !prep.parts.is_empty() => {
@@ -1661,7 +1673,11 @@ fn prepare(
     // The picture, though, is of this file: an acapella that drew the whole
     // track's waveform would be showing something that is not playing.
     let drawing = std::time::Instant::now();
+    // As it will be played, and back to the sound alone for encoding.
+    let silence = plays.frames_at(audio.sample_rate);
+    audio.start_later(silence);
     let waveforms = waveform::analyze(&audio);
+    audio.start_sooner(silence);
     report::detail(reporter, format!("{name}: drew its own waveforms in {}", took(drawing)));
     let seek = seek_index(path);
     let files = anlz::Analysis {
