@@ -90,12 +90,12 @@ impl Step {
     }
 }
 
-/// How late a press can be and still be taken for one on the line it missed.
+/// How late a press can be and still be taken for one on the line it missed, by
+/// what is heard when it is made.
 ///
-/// Nobody presses early on purpose, and a press meant for a beat comes a little
-/// after it: the sound is a few hundredths of a second behind the deck by the
-/// time it is heard. Made to wait for the line after, that press would cost a
-/// whole beat, which is something DJs hold against QUANTIZE on a player.
+/// A hand is a few hundredths of a second either side of the beat it means. Made
+/// to wait for the line after, a press on the late side would cost a whole beat,
+/// which is something DJs hold against QUANTIZE on a player.
 const LATE_MS: f64 = 45.0;
 
 /// The most of a step that can be late, so that on lines close together a
@@ -261,7 +261,9 @@ impl<'a> Lines<'a> {
         }
     }
 
-    /// When to jump to `to_ms`, asked for at `now_ms` with the record playing.
+    /// When to jump to `to_ms`, asked for with the record played as far as
+    /// `now_ms` and the last `unheard_ms` of that still to come out of the
+    /// speaker.
     ///
     /// At the next moment that is the same way between two lines as the place
     /// it goes, so that the beat carries straight on. For a cue on a line that
@@ -270,17 +272,26 @@ impl<'a> Lines<'a> {
     /// the record's own would have.
     ///
     /// A press that is only just late jumps at once, and as far past the place as
-    /// it is late, which is in time all the same: see [`LATE_MS`].
+    /// it is late, which is in time all the same: see [`LATE_MS`]. Late is by the
+    /// music as it was heard, because that is what was pressed along to. By the
+    /// deck a press right on the beat is 41 to 52 ms past it on a laptop's own
+    /// speakers, through nobody's fault.
     ///
     /// In a loop the next such moment can be past its end, where playback will
     /// never get to, so it is looked for again from the start. A loop too short
     /// to have one in it is left at its end, which is the only line it has.
-    pub fn jump(&self, now_ms: f64, to_ms: f64, looping: Option<(f64, f64)>) -> Jump {
+    pub fn jump(
+        &self,
+        now_ms: f64,
+        unheard_ms: f64,
+        to_ms: f64,
+        looping: Option<(f64, f64)>,
+    ) -> Jump {
         let part = self.count(to_ms).rem_euclid(1.0);
         let next = |ms: f64| self.moment((self.count(ms) - part - ON_IT).ceil() + part);
 
         let step_ms = self.moment(self.count(now_ms) + 1.0) - now_ms;
-        let from = next(now_ms - LATE_MS.min(step_ms * LATE_OF_A_STEP));
+        let from = next(now_ms - unheard_ms - LATE_MS.min(step_ms * LATE_OF_A_STEP));
         if from <= now_ms {
             return Jump { wait_ms: 0.0, to_ms: to_ms + (now_ms - from) };
         }
@@ -434,10 +445,10 @@ mod tests {
     fn a_jump_to_a_line_happens_on_the_next_one() {
         let beats = beats();
         let beat = lines(&beats, Step::Beat);
-        assert_eq!(beat.jump(4_300.0, 9_000.0, None), Jump { wait_ms: 200.0, to_ms: 9_000.0 });
+        assert_eq!(beat.jump(4_300.0, 0.0, 9_000.0, None), Jump { wait_ms: 200.0, to_ms: 9_000.0 });
         // And in a bar's time where bars are what is asked for.
         let bar = lines(&beats, Step::Bar);
-        assert_eq!(bar.jump(4_300.0, 9_000.0, None), Jump { wait_ms: 700.0, to_ms: 9_000.0 });
+        assert_eq!(bar.jump(4_300.0, 0.0, 9_000.0, None), Jump { wait_ms: 700.0, to_ms: 9_000.0 });
     }
 
     /// Where the beat is after a jump, against where it would have been without
@@ -458,7 +469,7 @@ mod tests {
             for to in [9_000.0, 8_955.0, 9_030.0, 8_750.0] {
                 for now in (3_000..5_000).step_by(7) {
                     let now = f64::from(now);
-                    let jump = lines.jump(now, to, None);
+                    let jump = lines.jump(now, 0.0, to, None);
                     assert!(slip(lines, now, jump) < 1.0, "{step:?} {now} -> {to}: {jump:?}");
                     let longest = if step == Step::Bar { 2_000.0 } else { 500.0 };
                     assert!((0.0..=longest).contains(&jump.wait_ms), "{jump:?}");
@@ -471,13 +482,34 @@ mod tests {
     fn a_press_just_after_the_line_goes_at_once_and_is_still_in_time() {
         let beats = beats();
         let beat = lines(&beats, Step::Beat);
-        assert_eq!(beat.jump(4_030.0, 9_000.0, None), Jump { wait_ms: 0.0, to_ms: 9_030.0 });
-        assert_eq!(beat.jump(4_000.0, 9_000.0, None), Jump { wait_ms: 0.0, to_ms: 9_000.0 });
-        let missed = beat.jump(4_060.0, 9_000.0, None);
+        assert_eq!(beat.jump(4_030.0, 0.0, 9_000.0, None), Jump { wait_ms: 0.0, to_ms: 9_030.0 });
+        assert_eq!(beat.jump(4_000.0, 0.0, 9_000.0, None), Jump { wait_ms: 0.0, to_ms: 9_000.0 });
+        let missed = beat.jump(4_060.0, 0.0, 9_000.0, None);
         assert_eq!(missed, Jump { wait_ms: 440.0, to_ms: 9_000.0 }, "too late to be meant for it");
         // An eighth of a beat is 62.5 ms here, and 30 before one is not 30 late.
         let eighth = lines(&beats, Step::Eighth);
-        assert_eq!(eighth.jump(4_032.5, 9_000.0, None), Jump { wait_ms: 30.0, to_ms: 9_000.0 });
+        assert_eq!(
+            eighth.jump(4_032.5, 0.0, 9_000.0, None),
+            Jump { wait_ms: 30.0, to_ms: 9_000.0 }
+        );
+    }
+
+    #[test]
+    fn late_is_by_what_was_heard_and_not_by_how_far_the_deck_had_got() {
+        let beats = beats();
+        let beat = lines(&beats, Step::Beat);
+        // Right on the beat at 4,000 as it is heard, and 41, 52 and 240 ms past
+        // it as the deck has it: a laptop at its best and worst, and headphones.
+        for unheard in [41.0, 52.0, 240.0] {
+            let pressed = beat.jump(4_000.0 + unheard, unheard, 9_000.0, None);
+            assert_eq!(pressed, Jump { wait_ms: 0.0, to_ms: 9_000.0 + unheard });
+        }
+        // A tenth of a second after it is still too late to have been meant for
+        // it, and one that has not come yet is waited for.
+        let missed = beat.jump(4_150.0, 50.0, 9_000.0, None);
+        assert_eq!(missed, Jump { wait_ms: 350.0, to_ms: 9_000.0 });
+        let early = beat.jump(4_480.0, 50.0, 9_000.0, None);
+        assert_eq!(early, Jump { wait_ms: 20.0, to_ms: 9_000.0 });
     }
 
     #[test]
@@ -486,19 +518,19 @@ mod tests {
         let beat = lines(&beats, Step::Beat);
         // Four beats from 3,000, and in the last of them: its end is the line.
         let four = Some((3_000.0, 5_000.0));
-        assert_eq!(beat.jump(4_700.0, 9_000.0, four), Jump { wait_ms: 300.0, to_ms: 9_000.0 });
+        assert_eq!(beat.jump(4_700.0, 0.0, 9_000.0, four), Jump { wait_ms: 300.0, to_ms: 9_000.0 });
         // A pickup 100 ms before a line. The next such place is past the end of
         // the loop, and the one after its start is 400 ms in.
-        let next = beat.jump(4_950.0, 8_900.0, four);
+        let next = beat.jump(4_950.0, 0.0, 8_900.0, four);
         assert!((next.wait_ms - (50.0 + 400.0)).abs() < 1e-6, "{next:?}");
         // A loop of half a beat, with bars to be waited for: it has none in it.
         let bar = lines(&beats, Step::Bar);
         let short = Some((3_500.0, 3_750.0));
-        assert_eq!(bar.jump(3_600.0, 9_000.0, short), Jump { wait_ms: 150.0, to_ms: 9_000.0 });
+        assert_eq!(bar.jump(3_600.0, 0.0, 9_000.0, short), Jump { wait_ms: 150.0, to_ms: 9_000.0 });
         // Not in it yet, or past it: it has no say.
         let ahead = Some((4_500.0, 4_600.0));
-        assert_eq!(beat.jump(4_300.0, 9_000.0, ahead).wait_ms, 200.0);
+        assert_eq!(beat.jump(4_300.0, 0.0, 9_000.0, ahead).wait_ms, 200.0);
         let behind = Some((3_000.0, 4_000.0));
-        assert_eq!(beat.jump(4_300.0, 9_000.0, behind).wait_ms, 200.0);
+        assert_eq!(beat.jump(4_300.0, 0.0, 9_000.0, behind).wait_ms, 200.0);
     }
 }

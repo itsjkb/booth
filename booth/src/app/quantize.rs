@@ -272,7 +272,7 @@ impl App {
         let jump = match lines {
             Some(lines) => {
                 let running = player.looping().map(|(start, end)| (ms(start), ms(end)));
-                lines.jump(ms(now), ms(to_secs), running)
+                lines.jump(ms(now), ms(player.unheard_secs()), ms(to_secs), running)
             }
             None => Jump { wait_ms: 0.0, to_ms: ms(to_secs) },
         };

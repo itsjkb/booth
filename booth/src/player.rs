@@ -14,12 +14,16 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::StreamInstant;
 
 use booth_cli::audio::Audio;
+
+use crate::heard::{goes_out, on_its_way, Note, Run};
 
 /// Decoded audio, interleaved, ready to be fed to a device.
 ///
@@ -183,6 +187,11 @@ impl Leap {
         }
         Self { after, to: leap.to, looping: leap.looping }
     }
+
+    /// The run it starts, going `after` from where playback is.
+    fn run(&self, position: f64) -> Run {
+        Run::leapt(position + self.after.max(0.0), self.to - self.after.min(0.0))
+    }
 }
 
 /// [`fill`], with a jump in it if one is waiting and its moment is in this
@@ -255,9 +264,23 @@ struct Shared {
     ended: AtomicBool,
     /// The number of the last jump that waited and went.
     landed: AtomicU64,
+    /// What there is to tell what is heard by. The callback only ever tries the
+    /// lock: a note that it cannot leave is made up for by the next, a buffer on.
+    note: Mutex<Note>,
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            position: AtomicU64::new(0.0f64.to_bits()),
+            gain: AtomicU32::new(0.8f32.to_bits()),
+            ended: AtomicBool::new(false),
+            landed: AtomicU64::new(0),
+            note: Mutex::new(Note::put(0.0)),
+        }
+    }
+
     fn position(&self) -> f64 {
         f64::from_bits(self.position.load(Ordering::Relaxed))
     }
@@ -265,14 +288,42 @@ impl Shared {
     fn set_position(&self, frames: f64) {
         self.position.store(frames.to_bits(), Ordering::Relaxed);
     }
+
+    fn note(&self) -> Note {
+        *self.note.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put playback somewhere, as the window has it until the callback does.
+    fn put(&self, frames: f64) {
+        let mut note = self.note.lock().unwrap_or_else(PoisonError::into_inner);
+        self.set_position(frames);
+        (note.position, note.run) = (frames, Run::put(frames));
+    }
+
+    /// Bring the position on from where a buffer was filled from, and leave the
+    /// note of it. Neither, if the window has put playback somewhere since: the
+    /// command that says so is still to be read.
+    fn played(&self, was: f64, note: Note) -> bool {
+        let last = self.note.try_lock();
+        let (was, now) = (was.to_bits(), note.position.to_bits());
+        let still = Ordering::Relaxed;
+        if self.position.compare_exchange(was, now, still, still).is_err() {
+            return false;
+        }
+        if let Ok(mut last) = last {
+            *last = note;
+        }
+        true
+    }
 }
 
 /// One deck.
 pub struct Player {
     shared: Arc<Shared>,
     commands: Sender<Command>,
-    /// Held because dropping it closes the device.
-    _stream: cpal::Stream,
+    /// Held because dropping it closes the device, and asked for the time by
+    /// its clock.
+    stream: cpal::Stream,
     /// The device's rate, which decides the resampling step.
     out_rate: u32,
     /// Which track is loaded, and how long it is.
@@ -290,6 +341,9 @@ pub struct Player {
     waiting: Cell<Option<Waiting>>,
     /// How many jumps have been asked for, which is what each is numbered by.
     asked: Cell<u64>,
+    /// How long the device takes over what it is given, and what cpal said of
+    /// the one that was asked: see [`Note::told`].
+    on_its_way: Cell<(Duration, Duration)>,
 }
 
 /// The window's own note of a jump it has asked for.
@@ -313,13 +367,7 @@ impl Player {
         let out_rate = config.sample_rate();
         let out_channels = config.channels() as usize;
 
-        let shared = Arc::new(Shared {
-            playing: AtomicBool::new(false),
-            position: AtomicU64::new(0.0f64.to_bits()),
-            gain: AtomicU32::new(0.8f32.to_bits()),
-            ended: AtomicBool::new(false),
-            landed: AtomicU64::new(0),
-        });
+        let shared = Arc::new(Shared::new());
         let (commands, inbox) = channel();
 
         let stream = build(&device, &config, Arc::clone(&shared), inbox, out_channels)?;
@@ -328,7 +376,7 @@ impl Player {
         Ok(Self {
             shared,
             commands,
-            _stream: stream,
+            stream,
             out_rate,
             loaded: None,
             sound_rate: out_rate,
@@ -337,6 +385,7 @@ impl Player {
             engaged: Cell::new(false),
             waiting: Cell::new(None),
             asked: Cell::new(0),
+            on_its_way: Cell::new((on_its_way(), Duration::ZERO)),
         })
     }
 
@@ -345,7 +394,7 @@ impl Player {
         self.sound_rate = sound.rate;
         self.duration_secs = sound.duration_secs();
         self.loaded = Some(id);
-        self.shared.set_position(0.0);
+        self.shared.put(0.0);
         self.shared.ended.store(false, Ordering::Relaxed);
         // A loop is a place in one record, and means nothing in the next. Nor
         // does a jump to somewhere in it.
@@ -374,12 +423,20 @@ impl Player {
         if self.shared.ended.load(Ordering::Relaxed) {
             self.seek_secs(0.0);
         }
+        self.ask_the_device(self.on_its_way.get().1);
         self.shared.playing.store(true, Ordering::Relaxed);
     }
 
+    /// Stop, where the music was heard to be at the press and not where the deck
+    /// had got to. What was on its way is played again when it goes on.
     pub fn pause(&self) {
         self.stay();
+        let note = self.shared.note();
+        let playing = self.is_playing();
         self.shared.playing.store(false, Ordering::Relaxed);
+        if playing {
+            self.put(note.stops(self.unheard(&note) * self.sound_rate as f64));
+        }
     }
 
     pub fn toggle(&self) {
@@ -389,12 +446,57 @@ impl Player {
         }
     }
 
-    /// Where playback is, in seconds.
+    /// Where playback has got to, in seconds, which is what the next jump is
+    /// timed from. It is heard later than that: see [`Player::heard_secs`].
     pub fn position_secs(&self) -> f64 {
         match self.sound_rate {
             0 => 0.0,
             rate => self.shared.position() / rate as f64,
         }
+    }
+
+    /// How much of the music has been handed over and is still to be heard, in
+    /// seconds.
+    pub fn unheard_secs(&self) -> f64 {
+        self.unheard(&self.shared.note())
+    }
+
+    fn unheard(&self, note: &Note) -> f64 {
+        if note.told != self.on_its_way.get().1 {
+            self.ask_the_device(note.told);
+        }
+        note.unheard(self.stream.now(), self.on_its_way.get().0)
+    }
+
+    fn ask_the_device(&self, told: Duration) {
+        self.on_its_way.set((on_its_way(), told));
+    }
+
+    /// Where the track is heard to be, in seconds.
+    ///
+    /// Put somewhere by a press it is there at once, and stands there until the
+    /// sound of it comes out.
+    pub fn heard_secs(&self) -> f64 {
+        self.heard_in(0.0).0
+    }
+
+    /// Where the track will be heard to be `secs` from now, for a picture, which
+    /// is seen a while after it is drawn. Beside it, whether the sound of it will
+    /// have begun: until then it stands where it was put.
+    pub fn heard_in(&self, secs: f64) -> (f64, bool) {
+        let rate = self.sound_rate as f64;
+        if rate <= 0.0 {
+            return (0.0, false);
+        }
+        let note = self.shared.note();
+        let (at, so) = note.heard(self.unheard(&note) * rate, secs * rate);
+        (at / rate, so)
+    }
+
+    /// Put playback somewhere, whatever loop there is.
+    fn put(&self, frames: f64) {
+        self.shared.put(frames);
+        let _ = self.commands.send(Command::Seek(frames));
     }
 
     pub fn duration_secs(&self) -> f64 {
@@ -407,9 +509,8 @@ impl Player {
     pub fn seek_secs(&self, secs: f64) {
         self.stay();
         let frames = (secs.max(0.0) * self.sound_rate as f64).min(self.frames());
-        self.shared.set_position(frames);
+        self.put(frames);
         self.shared.ended.store(false, Ordering::Relaxed);
-        let _ = self.commands.send(Command::Seek(frames));
         if self.engaged.get() && !self.region.get().is_some_and(|span| span.holds(frames)) {
             self.exit_loop();
         }
@@ -530,9 +631,9 @@ impl Player {
         let _ = self.commands.send(Command::Loop(Some(span)));
         let at = self.shared.position();
         if at >= span.end {
-            let back = wrap_into(span, at);
-            self.shared.set_position(back);
-            let _ = self.commands.send(Command::Seek(back));
+            self.put(wrap_into(span, at));
+            // Brought back from the end of the track, it plays on.
+            self.shared.ended.store(false, Ordering::Relaxed);
         }
         true
     }
@@ -578,6 +679,103 @@ impl Player {
     }
 }
 
+/// The audio callback's own state.
+///
+/// Nothing in it is shared, so nothing in it needs a lock. New tracks arrive
+/// through the channel instead, which is what keeps the audio thread from ever
+/// waiting on the window.
+struct Callback {
+    shared: Arc<Shared>,
+    inbox: Receiver<Command>,
+    out_channels: usize,
+    out_rate: u32,
+    current: Option<Arc<Sound>>,
+    looping: Option<Span>,
+    leap: Option<Leap>,
+    /// Which jump `leap` is.
+    number: u64,
+    run: Run,
+}
+
+impl Callback {
+    fn new(
+        shared: Arc<Shared>,
+        inbox: Receiver<Command>,
+        out_channels: usize,
+        out_rate: u32,
+    ) -> Self {
+        Self {
+            shared,
+            inbox,
+            out_channels,
+            out_rate,
+            current: None,
+            looping: None,
+            leap: None,
+            number: 0,
+            run: Run::put(0.0),
+        }
+    }
+
+    fn hear_the_window_out(&mut self) {
+        while let Ok(command) = self.inbox.try_recv() {
+            match command {
+                Command::Load(sound) => {
+                    self.current = Some(sound);
+                    self.run = Run::put(0.0);
+                }
+                Command::Seek(frames) => {
+                    self.shared.set_position(frames);
+                    self.run = Run::put(frames);
+                }
+                Command::Loop(span) => self.looping = span,
+                Command::Leap(None) => self.leap = None,
+                Command::Leap(Some(asked)) => {
+                    let end = self.current.as_ref().map_or(0.0, |sound| sound.frames() as f64);
+                    let position = self.shared.position();
+                    self.number = asked.number;
+                    self.leap = Some(Leap::waiting(position, self.looping, end, &asked));
+                }
+            }
+        }
+    }
+
+    /// Fill a buffer whose first frame goes out at `goes_out`, and leave a note
+    /// of it. `told` is as in [`Note`].
+    fn fill(&mut self, out: &mut [f32], goes_out: StreamInstant, told: Duration) {
+        self.hear_the_window_out();
+        let shared = &self.shared;
+        let still = !shared.playing.load(Ordering::Relaxed) || shared.ended.load(Ordering::Relaxed);
+        let Some(sound) = self.current.as_ref().filter(|_| !still) else {
+            out.fill(0.0);
+            return;
+        };
+
+        let step = sound.rate as f64 / self.out_rate as f64;
+        let gain = f32::from_bits(shared.gain.load(Ordering::Relaxed));
+        let was = shared.position();
+        let waited = self.leap;
+        let (looping, leap) = (&mut self.looping, &mut self.leap);
+        let now = fill_to(out, self.out_channels, sound, was, step, gain, looping, leap);
+
+        let frames = out.len() / self.out_channels.max(1);
+        self.run = match waited.filter(|_| self.leap.is_none()) {
+            Some(gone) => {
+                shared.landed.store(self.number, Ordering::Release);
+                gone.run(was)
+            }
+            None => self.run.after(was, frames as f64 * step, now, self.looping),
+        };
+        let lasts = Duration::from_secs_f64(frames as f64 / f64::from(self.out_rate.max(1)));
+        let gone_by = Some(goes_out + lasts);
+        let went = shared.played(was, Note { position: now, run: self.run, gone_by, told });
+        // A jump that goes from the very end is still to go.
+        if went && now >= sound.frames() as f64 && self.leap.is_none() {
+            shared.ended.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Build the output stream for whatever sample format the device wants.
 fn build(
     device: &cpal::Device,
@@ -586,59 +784,17 @@ fn build(
     inbox: Receiver<Command>,
     out_channels: usize,
 ) -> Result<cpal::Stream> {
-    let out_rate = config.sample_rate();
     let stream_config: cpal::StreamConfig = config.config();
     let on_error = |e| eprintln!("audio stream error: {e}");
-
-    // The callback's own state: nothing here is shared, so nothing here needs a
-    // lock. New tracks arrive through the channel instead, which is what keeps
-    // the audio thread from ever waiting on the window.
-    let mut current: Option<Arc<Sound>> = None;
-    let mut looping: Option<Span> = None;
-    let mut leap: Option<Leap> = None;
-    let mut number = 0;
+    let mut callback = Callback::new(shared, inbox, out_channels, config.sample_rate());
 
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_output_stream(
             stream_config,
-            move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                while let Ok(command) = inbox.try_recv() {
-                    match command {
-                        Command::Load(sound) => current = Some(sound),
-                        Command::Seek(frames) => shared.set_position(frames),
-                        Command::Loop(span) => looping = span,
-                        Command::Leap(None) => leap = None,
-                        Command::Leap(Some(asked)) => {
-                            let end = current.as_ref().map_or(0.0, |sound| sound.frames() as f64);
-                            number = asked.number;
-                            leap = Some(Leap::waiting(shared.position(), looping, end, &asked));
-                        }
-                    }
-                }
-
-                let Some(sound) = &current else {
-                    out.fill(0.0);
-                    return;
-                };
-                if !shared.playing.load(Ordering::Relaxed) {
-                    out.fill(0.0);
-                    return;
-                }
-
-                let step = sound.rate as f64 / out_rate as f64;
-                let gain = f32::from_bits(shared.gain.load(Ordering::Relaxed));
-                let was = shared.position();
-                let waited = leap.is_some();
-                let now =
-                    fill_to(out, out_channels, sound, was, step, gain, &mut looping, &mut leap);
-                shared.set_position(now);
-                if waited && leap.is_none() {
-                    shared.landed.store(number, Ordering::Release);
-                }
-                // One that goes from the very end is still to go.
-                if now >= sound.frames() as f64 && leap.is_none() {
-                    shared.ended.store(true, Ordering::Relaxed);
-                }
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let stamp = info.timestamp();
+                let told = stamp.playback.duration_since(stamp.callback);
+                callback.fill(out, goes_out(stamp), told);
             },
             on_error,
             None,
@@ -834,15 +990,195 @@ mod tests {
 
     #[test]
     fn a_position_survives_the_trip_through_the_atomic() {
-        let shared = Shared {
-            playing: AtomicBool::new(false),
-            position: AtomicU64::new(0.0f64.to_bits()),
-            gain: AtomicU32::new(1.0f32.to_bits()),
-            ended: AtomicBool::new(false),
-            landed: AtomicU64::new(0),
-        };
+        let shared = Shared::new();
         shared.set_position(123_456.75);
         assert_eq!(shared.position(), 123_456.75);
+    }
+
+    /// A deck and a speaker that is late, with the deck playing a track whose
+    /// samples say which frame they are. So what is heard at any moment can be
+    /// looked up, to hold what the deck says is heard against.
+    struct Room {
+        callback: Callback,
+        commands: Sender<Command>,
+        out: Vec<f32>,
+        jumps: u64,
+    }
+
+    impl Room {
+        const RATE: u32 = 44_100;
+        /// Frames to a buffer, and how many after it is filled the first goes out.
+        const BUFFER: usize = 512;
+        const MARGIN: usize = 560;
+        /// And how much later than that it is heard: 28 ms, as on a laptop.
+        const LATE: usize = 1_237;
+
+        fn new() -> Self {
+            let (commands, inbox) = channel();
+            let callback = Callback::new(Arc::new(Shared::new()), inbox, 1, Self::RATE);
+            callback.shared.gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+            commands.send(Command::Load(Arc::new(ramp(400_000, 1, Self::RATE)))).unwrap();
+            Self { callback, commands, out: Vec::new(), jumps: 0 }
+        }
+
+        fn at(frames: usize) -> StreamInstant {
+            StreamInstant::from_secs_f64(frames as f64 / f64::from(Self::RATE))
+        }
+
+        fn late() -> Duration {
+            Self::at(Self::LATE).duration_since(StreamInstant::ZERO)
+        }
+
+        fn fill(&mut self) {
+            let mut buffer = vec![0.0; Self::BUFFER];
+            self.callback.fill(
+                &mut buffer,
+                Self::at(self.out.len() + Self::MARGIN),
+                Duration::ZERO,
+            );
+            self.out.extend(buffer);
+        }
+
+        /// What the deck says will be heard `later` frames on from `after` frames
+        /// after the last buffer was filled, and what will.
+        fn heard(&self, after: usize, later: usize) -> ((f64, bool), Option<f64>) {
+            let now = self.out.len() - Self::BUFFER + after;
+            let heard = (now + later).checked_sub(Self::MARGIN + Self::LATE);
+            let said = self.callback.shared.note().heard(self.unheard(now), later as f64);
+            (said, heard.map(|frame| f64::from(self.out[frame])))
+        }
+
+        fn unheard(&self, now: usize) -> f64 {
+            let note = self.callback.shared.note();
+            note.unheard(Self::at(now), Self::late()) * f64::from(Self::RATE)
+        }
+
+        fn play(&self) {
+            self.callback.shared.playing.store(true, Ordering::Relaxed);
+        }
+
+        /// As the deck does it. Says where.
+        fn stop(&self) -> f64 {
+            let stops = self.callback.shared.note().stops(self.unheard(self.out.len()));
+            self.callback.shared.playing.store(false, Ordering::Relaxed);
+            self.put(stops);
+            stops
+        }
+
+        fn put(&self, frame: f64) {
+            self.callback.shared.put(frame);
+            self.commands.send(Command::Seek(frame)).unwrap();
+        }
+
+        fn leap(&mut self, wait: f64, to: f64, looping: Option<Span>) {
+            self.jumps += 1;
+            let from = self.callback.shared.position() + wait;
+            let asked = Asked { from, to, looping, number: self.jumps };
+            self.commands.send(Command::Leap(Some(asked))).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_heard_is_what_comes_out_of_the_speaker_through_loops_and_jumps() {
+        let mut room = Room::new();
+        let four = Span { start: 60_000.0, end: 72_345.0 };
+        room.put(50_000.0);
+        room.play();
+        // Where it can be standing: only ever where it was put, or stopped.
+        let mut stands = vec![50_000.0];
+        let (mut moving, mut standing) = (0, 0);
+        for buffer in 0..400 {
+            match buffer {
+                // Into a loop and round it, out of it on a line, back into it
+                // without waiting, a press elsewhere, a stop, and on again.
+                20 => room.commands.send(Command::Loop(Some(four))).unwrap(),
+                120 => room.leap(3_456.0, 200_000.0, None),
+                170 => room.leap(777.0, 60_000.0, Some(four)),
+                260 => {
+                    room.put(300_000.0);
+                    stands = vec![300_000.0];
+                }
+                300 => stands = vec![room.stop()],
+                310 => room.play(),
+                _ => {}
+            }
+            room.fill();
+            let playing = room.callback.shared.playing.load(Ordering::Relaxed);
+            for after in [1, 100, 311, 512] {
+                // As it is heard, and 28 ms on, which is when it might be seen.
+                for later in [0, 1_237] {
+                    let ((said, moves), truly) = room.heard(after, later);
+                    if playing && moves {
+                        let truly = truly.expect("the first buffer is still to come out");
+                        let off = said - truly;
+                        assert!(off.abs() < 1.5, "in {buffer}: {said}, and it is {truly}");
+                        moving += 1;
+                    } else if later == 0 {
+                        assert!(stands.contains(&said), "in {buffer}: it stands at {said}");
+                        standing += 1;
+                    }
+                }
+            }
+        }
+        assert!(moving > 3_000 && standing > 40, "{moving} moving and {standing} standing");
+    }
+
+    #[test]
+    fn a_deck_that_was_stopped_goes_on_from_where_it_was_heard_at_the_press() {
+        let mut room = Room::new();
+        room.play();
+        (0..40).for_each(|_| room.fill());
+        let handed_over = room.callback.shared.position();
+        let heard = room.stop();
+        // The margin, and what the speaker holds on to.
+        assert!((handed_over - heard - (560.0 + 1_237.0)).abs() < 1e-3, "{heard}");
+        (0..8).for_each(|_| {
+            room.fill();
+            assert_eq!(room.heard(512, 0).0 .0, heard, "and stands there");
+        });
+        room.play();
+        room.fill();
+        let first = f64::from(room.out[room.out.len() - Room::BUFFER]);
+        assert!((first - heard).abs() < 0.01, "nothing is left out: {first}");
+    }
+
+    #[test]
+    fn a_playhead_put_somewhere_goes_nowhere_until_the_sound_of_it_does() {
+        let mut room = Room::new();
+        room.play();
+        (0..20).for_each(|_| room.fill());
+        room.put(100_000.0);
+        assert_eq!(room.heard(512, 0).0, (100_000.0, false), "at once");
+        let mut went = 0;
+        while room.heard(512, 0).0 .0 == 100_000.0 {
+            room.fill();
+            went += 1;
+        }
+        // Three and a half buffers' worth is how late the first of it is.
+        assert_eq!(went, 4);
+    }
+
+    #[test]
+    fn playback_the_window_puts_somewhere_stays_there_whatever_was_being_filled() {
+        let shared = Shared::new();
+        shared.put(1_000.0);
+        let was = shared.position();
+        shared.put(9_000.0);
+        assert!(!shared.played(was, Note::put(1_512.0)));
+        assert_eq!((shared.position(), shared.note().position), (9_000.0, 9_000.0));
+        assert!(shared.played(9_000.0, Note::put(9_512.0)));
+        assert_eq!((shared.position(), shared.note().position), (9_512.0, 9_512.0));
+    }
+
+    #[test]
+    fn a_track_that_ended_is_heard_to_its_end() {
+        let mut room = Room::new();
+        room.play();
+        room.put(399_800.0);
+        (0..3).for_each(|_| room.fill());
+        assert!(room.callback.shared.ended.load(Ordering::Relaxed));
+        (0..5).for_each(|_| room.fill());
+        assert_eq!(room.heard(512, 0).0 .0, 400_000.0);
     }
 
     /// Fill a buffer with a jump waiting, and say what was played, where it got

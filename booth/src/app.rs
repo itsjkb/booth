@@ -2891,9 +2891,10 @@ impl App {
         // Taken off the deck rather than from the running note of the
         // playhead, because that note only follows the row that is selected
         // and the selection has just moved.
-        let deck = self.player.as_ref().and_then(|player| {
-            Some((player.loaded()?, player.position_secs(), player.is_playing()))
-        });
+        let deck = self
+            .player
+            .as_ref()
+            .and_then(|player| Some((player.loaded()?, player.heard_secs(), player.is_playing())));
 
         match carry(was, id, deck) {
             Carry::Restart => {
@@ -8802,16 +8803,42 @@ impl App {
     /// The playhead is the deck's when the deck is running and the window's
     /// when it is not — which is what lets a cue be placed by clicking while
     /// something is paused, without playback dragging the marker away.
+    ///
+    /// Where the track is heard to be, that is, and not how far it has been
+    /// handed to the sound device, so that a cue put down by ear is on the kick
+    /// it was meant for. The pictures have it where it will be heard when they
+    /// are seen, and so a line of the grid goes under the playhead with its kick.
     fn follow_playback(&mut self, ctx: &egui::Context) {
+        /// How long after it is drawn a frame is seen, in seconds. It waits for
+        /// the screen to be done with the one before, and is then put together
+        /// with what the other windows have drawn. That is two sixtieths, by
+        /// reckoning and not by measuring: nothing here can say.
+        const SEEN_IN: f64 = 2.0 / 60.0;
+
+        let shown = self.deck.shown.take();
         let Some(player) = &self.player else { return };
         let Some(id) = player.loaded() else { return };
         if !player.is_playing() || self.selected != Some(id) {
             self.deck.clock.stop();
+            if shown.is_some() && self.selected == Some(id) {
+                // It stopped since the last frame, a little further on.
+                self.playhead_ms = Some((player.position_secs() * 1000.0) as u32);
+            }
             return;
         }
         let now = ctx.input(|i| i.time);
-        let position = self.deck.clock.read(now, player.position_secs());
-        self.playhead_ms = Some((position * 1000.0) as u32);
+        let drawn = match player.heard_in(SEEN_IN) {
+            (at, true) => self.deck.clock.read(now, at),
+            // Put there, with the sound of it still to come, so there is nothing
+            // for it to be in between of.
+            (at, false) => {
+                self.deck.clock.stop();
+                at
+            }
+        };
+        let heard = (player.heard_secs() * 1000.0) as u32;
+        self.playhead_ms = Some(heard);
+        self.deck.shown = Some((heard, (drawn * 1000.0) as u32));
         // Sixty times a second while playing, and not at all otherwise: a
         // library browser has no business spinning a core to redraw a static
         // window.
@@ -10207,7 +10234,7 @@ impl App {
             beat_ms,
             cues: &track.cues,
             position: self
-                .playhead_ms
+                .drawn_playhead()
                 .map(|ms| (f64::from(ms) / (duration_secs * 1000.0).max(1.0)) as f32),
             paint,
             stems: match &self.envelopes {
@@ -10231,6 +10258,15 @@ impl App {
                 .map(|(start, end)| ((start * 1000.0) as u32, (end * 1000.0) as u32)),
             snapping: self.drawn_step(),
             waiting: self.going_to(track.id),
+        }
+    }
+
+    /// The playhead as a picture is to have it: where the music has it when the
+    /// picture is seen, unless it has been put somewhere since that was asked.
+    fn drawn_playhead(&self) -> Option<u32> {
+        match self.deck.shown {
+            Some((heard, drawn)) if self.playhead_ms == Some(heard) => Some(drawn),
+            _ => self.playhead_ms,
         }
     }
 
@@ -10725,7 +10761,7 @@ impl App {
         // than the deck when the deck is not on this track, so the reading
         // follows the marker being placed.
         let at_ms = match loaded {
-            true => (player.position_secs() * 1000.0) as u32,
+            true => (player.heard_secs() * 1000.0) as u32,
             false => self.playhead_ms.unwrap_or(0),
         };
         let length = self.config.length;
@@ -12887,7 +12923,7 @@ impl App {
         let saved = self.looped_cue(track);
         let on_deck = self.player.as_ref().filter(|player| player.loaded() == Some(id));
         let at = match on_deck {
-            Some(player) => player.position_secs(),
+            Some(player) => player.heard_secs(),
             // Not on the deck yet: the playhead is where it will start.
             None => self.playhead_ms.unwrap_or(0) as f64 / 1000.0,
         };

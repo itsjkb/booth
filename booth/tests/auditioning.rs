@@ -255,6 +255,68 @@ fn a_jump_waits_as_long_as_it_was_told_to_and_a_deck_that_is_stopped_forgets_it(
     landed(&player);
 }
 
+/// What is heard is a little behind the deck, and where the deck is stopped is
+/// where it was heard. Skipped without a device, as above.
+#[test]
+fn what_is_heard_runs_behind_the_deck_and_is_where_it_stops() {
+    use booth::player::Player;
+    use std::time::Duration;
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live test of what is heard");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 * 8], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in 0..100 {
+        let heard = player.heard_secs();
+        let behind = player.position_secs() - heard;
+        // Headphones can be a fifth of a second late. By a second, or by less
+        // than nothing, and the time was asked of the wrong clock.
+        assert!((0.0..1.0).contains(&behind), "{heard} is heard, {behind} s behind the deck");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    player.pause();
+    let stopped = player.position_secs();
+    assert_eq!(player.heard_secs(), stopped, "it stopped somewhere else than it was heard");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!((player.position_secs(), player.heard_secs()), (stopped, stopped));
+
+    player.play();
+    player.seek_secs(5.0);
+    let (at, _) = player.heard_in(0.0);
+    assert!((5.0..6.0).contains(&at), "sent to 5 s, and shown at {at} until it was heard there");
+}
+
+/// A loop held once the track has run out brings the deck back into it, playing,
+/// and the window is told so. Skipped without a device, as above.
+#[test]
+fn a_loop_held_after_the_end_of_the_track_plays_and_says_that_it_does() {
+    use booth::player::Player;
+    use std::time::{Duration, Instant};
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live test of the end of a track");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 / 4], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+    let until = Instant::now() + Duration::from_secs(20);
+    while player.is_playing() {
+        assert!(Instant::now() < until, "a quarter of a second never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(player.position_secs(), 0.25);
+    assert!(player.hold_loop(0.05, 0.15));
+    assert!(player.is_playing());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!((0.05..0.15).contains(&player.position_secs()));
+}
+
 /// Halving a running loop from its second half keeps the deck in it.
 #[test]
 fn a_deck_halving_its_loop_from_the_second_half_stays_inside_it() {

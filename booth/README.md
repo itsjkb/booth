@@ -397,6 +397,17 @@ their parent in the list.
 Between two different records nothing carries: the new one starts at its own
 beginning rather than at wherever the last one's playhead happened to be.
 
+**The playhead is where you hear it.** Music goes to the sound device a while
+before it comes out: 41 to 52 ms on a MacBook's own speakers, and more on wireless
+headphones. So the device is asked how late it is, and a cue put down by ear, a new
+loop and the time all go by what is coming out of it and not by how far the deck
+has got. Pressed anywhere, the playhead is there at once and stands there until the
+sound is. Stopping leaves it where you heard it when you pressed. A frame takes a
+while to be seen as well, about a thirtieth of a second, so the pictures are drawn
+that far on, and a line of the grid goes under the playhead with its kick. What a
+device says of itself is all there is to go by: one that keeps quiet about a delay
+is late by that much.
+
 One deck, and it audition only: no pitch, no sync, no mixing. The track is
 decoded whole in the background so that seeking anywhere is instant, which is
 what checking cues is made of. A file whose rate differs from the output
@@ -507,9 +518,9 @@ loop or the waveform waits for the next beat, as a CDJ does with QUANTIZE lit, s
 the jump is in time. Until then the pad has an outline and a faint playhead
 stands where it is going. A cue a little before its beat, on a pickup, is jumped
 to as much before the next one. A press that is only just late, by up to 45
-milliseconds, is not made to wait for another whole beat: it goes at once, and as
-far past the cue as it was late, which is in time too. With the track stopped
-nothing waits. **Q** switches it.
+milliseconds after the beat was heard, is not made to wait for another whole beat:
+it goes at once, and as far past the cue as it was late, which is in time too. With
+the track stopped nothing waits. **Q** switches it.
 
 **How far apart the lines are** is the button after those, for both of them: a
 bar, a beat, or a half, a quarter or an eighth of one. Zoom in on the deck and the

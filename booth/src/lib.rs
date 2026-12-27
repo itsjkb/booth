@@ -27,6 +27,7 @@ pub mod fuzzy;
 pub mod gone;
 pub mod grid;
 pub mod guess;
+pub mod heard;
 pub mod history;
 pub mod identify;
 pub mod job;

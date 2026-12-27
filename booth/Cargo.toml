@@ -50,6 +50,14 @@ trash = { version = "5.2.6", default-features = false }
 # struct definition rather than a hand-written guess at its layout.
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# To ask the speaker how late it is. The same one cpal builds on, which asks for
+# some of it and has no way to say what: see `src/heard.rs`.
+objc2-core-audio = { version = "0.3", default-features = false, features = [
+    "AudioHardware",
+    "std",
+] }
+
 [features]
 # eframe can paint one frame, write it out and exit, which is how the layout is
 # checked under a headless X server rather than by looking at it.
