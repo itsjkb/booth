@@ -1,3 +1,5 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Turning decoded audio into the waveform pictures a player draws.
 //!
 //! There are seven of them, in three resolutions and three eras of hardware,
@@ -22,7 +24,7 @@
 use crate::audio::Audio;
 
 /// Scrolling waveform columns per second of audio: 75 frames, two columns each.
-const DETAIL_PER_SECOND: usize = 150;
+pub const DETAIL_PER_SECOND: usize = 150;
 /// Columns in the original monochrome preview.
 const PREVIEW_COLUMNS: usize = 400;
 /// Columns in the CDJ-900's smaller preview.

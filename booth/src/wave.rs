@@ -9,7 +9,7 @@
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
-use booth_cli::export::waveform::loudness;
+use booth_cli::export::waveform::{loudness, DETAIL_PER_SECOND};
 
 use crate::library::{CueMark, Phrase, PhraseEdit, BEATS_PER_BAR};
 use crate::theme;
@@ -41,6 +41,20 @@ const COLUMN: usize = 3;
 /// which never goes above 127; a cache drawn before that was so is thrown away
 /// by its note, see `library::cache_waveform`.
 const BAND_FULL: f32 = 127.0;
+
+/// How long the music in a picture runs, in seconds, by counting its columns.
+/// `None` where there is no picture.
+///
+/// What is drawn over a picture is placed by this, and not by the length
+/// written against the track. That one is as good as whoever wrote it:
+/// rekordbox writes whole seconds, and a track counted here before the players'
+/// clock is short by what its file has in front of its sound. A line placed by
+/// a length that is wrong is right at the start of the track and further out
+/// the further in it is, which on a grid looks like a tempo that is off.
+pub fn runs_for(bands: &[u8]) -> Option<f64> {
+    let columns = bands.len() / COLUMN;
+    (columns > 0).then_some(columns as f64 / DETAIL_PER_SECOND as f64)
+}
 
 /// How the picture is coloured.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -409,6 +423,8 @@ pub struct Waveform<'a> {
     /// five-minute record is forty-five thousand of them, not a fixed number
     /// however long it is. Empty when the track has not been analysed.
     pub bands: &'a [u8],
+    /// How long the picture runs: see [`runs_for`]. Everything drawn over it is
+    /// placed by this.
     pub duration_secs: f64,
     pub beat_ms: &'a [u32],
     pub cues: &'a [CueMark],
@@ -435,6 +451,12 @@ pub struct Waveform<'a> {
     /// one on this track. A beat loop from the 4 and 8 buttons is on no cue,
     /// so without this it would be a loop nobody could see.
     pub looping: Option<(u32, u32)>,
+    /// The lines that what is put down goes to, where it goes to any. Which one
+    /// a press would go to is marked under the pointer, because it is not where
+    /// the pointer is.
+    pub snapping: Option<crate::snap::Step>,
+    /// Where the jump that is waiting for its beat is going, if one is.
+    pub waiting: Option<u32>,
 }
 
 impl Waveform<'_> {
@@ -470,14 +492,20 @@ impl Waveform<'_> {
 /// What the pointer did to the waveform.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Touched {
-    /// The playhead was moved here, in milliseconds.
+    /// A place was pressed, in milliseconds: go there.
+    Pressed(u32),
+    /// The playhead was pulled here, or the record under it. Not a press: a hand
+    /// that is still moving goes where it goes, on a line or between two, and
+    /// waits for no beat.
     Scrubbed(u32),
+    /// And was let go of.
+    LetGo,
     /// A beat was marked here, for a grid to be fitted through.
     ///
     /// Only while the grid is being corrected, and only on a click held with
-    /// alt: a plain click on the waveform scrubs, and taking that away from
-    /// somebody the moment they open the grid controls would mean the one
-    /// panel behaved differently depending on a setting three rows below it.
+    /// alt: a plain click on the waveform moves the playhead, and taking that
+    /// away from somebody the moment they open the grid controls would mean the
+    /// one panel behaved differently depending on a setting three rows below it.
     Marked(u32),
     /// A cue was dragged to here.
     ///
@@ -643,9 +671,16 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>) -> Shown {
 
     beat_ticks(&painter, rect, wave);
     beat_marks(&painter, rect, wave);
+    let let_go = let_go(ui, &response);
     let held = dragged_cue(ui, &response, |at| cue_under(at, rect, wave));
     running_loop(&painter, rect, wave);
     cue_flags(&painter, rect, wave, held);
+    if let Some(at) = response.hover_pos() {
+        if cue_under(at, rect, wave).is_none() && !response.dragged() {
+            landing(&painter, rect, wave, at.x);
+        }
+    }
+    going_to(&painter, rect, wave);
 
     if let Some(position) = wave.position {
         let across = zoom.across(position.clamp(0.0, 1.0) as f64);
@@ -690,7 +725,7 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>) -> Shown {
         let time_ms = time_at(rect, wave, at.x);
         what_was_touched(held, marking, response.clicked(), response.dragged(), time_ms)
     });
-    Shown { touched, zoom }
+    Shown { touched: touched.or(let_go.then_some(Touched::LetGo)), zoom }
 }
 
 /// Read the wheel over the panel, and keep a playing track in view.
@@ -810,6 +845,40 @@ fn cue_x(rect: Rect, wave: &Waveform<'_>, time_ms: u32) -> f32 {
     let total_ms = (wave.duration_secs * 1000.0).max(1.0);
     let fraction = (time_ms as f64 / total_ms).clamp(0.0, 1.0);
     rect.left() + rect.width() * wave.zoom.across(fraction)
+}
+
+/// Whether a drag that had hold of nothing, and so was moving the playhead, has
+/// ended. Asked before [`dragged_cue`], which forgets what the drag had hold of
+/// on the frame that it ends.
+fn let_go(ui: &Ui, response: &egui::Response) -> bool {
+    let id = response.id.with("dragging-cue");
+    let held = ui.ctx().memory(|memory| memory.data.get_temp::<Option<usize>>(id)).flatten();
+    response.drag_stopped() && held.is_none()
+}
+
+/// The line a press here would go to, where it goes to one.
+///
+/// Drawn before the press rather than after it: what goes to a line the pointer
+/// is not on has to say which, or a press between two is a guess.
+fn landing(painter: &egui::Painter, rect: Rect, wave: &Waveform<'_>, x: f32) {
+    let lines = wave.snapping.and_then(|step| crate::snap::Lines::new(wave.beat_ms, step));
+    let Some(lines) = lines else { return };
+    let x = cue_x(rect, wave, lines.nearest(time_at(rect, wave, x)));
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        Stroke::new(1.0_f32, theme::amber().gamma_multiply(0.8)),
+    );
+}
+
+/// Where the jump that is waiting for its beat will take the playhead: as the
+/// playhead is drawn, and fainter.
+fn going_to(painter: &egui::Painter, rect: Rect, wave: &Waveform<'_>) {
+    let Some(to) = wave.waiting else { return };
+    let x = cue_x(rect, wave, to);
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        Stroke::new(2.0_f32, theme::text().gamma_multiply(0.5)),
+    );
 }
 
 /// The cue being dragged, remembered for the length of the drag.
@@ -954,9 +1023,9 @@ fn mark(downbeat: bool, crossing: bool, height: f32) -> (f32, Color32) {
 /// the test harness, which resets the held modifiers within the frame it
 /// queues them in, so the frame never sees alt down.
 ///
-/// A plain click goes on scrubbing whether or not the grid is being corrected.
-/// Taking that away the moment somebody opens the grid controls would mean one
-/// panel behaving two ways depending on a setting three rows below it.
+/// A plain click goes on moving the playhead whether or not the grid is being
+/// corrected. Taking that away the moment somebody opens the grid controls would
+/// mean one panel behaving two ways depending on a setting three rows below it.
 fn what_was_touched(
     held: Option<usize>,
     marking: bool,
@@ -969,8 +1038,9 @@ fn what_was_touched(
         // is held down.
         Some(at) => Some(Touched::Moved { at, time_ms }),
         None if marking && clicked => Some(Touched::Marked(time_ms)),
+        None if clicked => Some(Touched::Pressed(time_ms)),
         // A drag that started on empty space is a scrub, not a cue move.
-        None if dragged || clicked => Some(Touched::Scrubbed(time_ms)),
+        None if dragged => Some(Touched::Scrubbed(time_ms)),
         None => None,
     }
 }
@@ -1781,6 +1851,8 @@ mod tests {
             words: &[],
             aligning: false,
             looping: None,
+            snapping: None,
+            waiting: None,
         }
     }
 
@@ -1981,6 +2053,8 @@ mod tests {
                 words: &[],
                 aligning: false,
                 looping: None,
+                snapping: None,
+                waiting: None,
             };
             let shown = show(ui, &wave);
             settled.set(shown.zoom);
@@ -2009,8 +2083,8 @@ mod tests {
             harness.run();
         }
 
-        let Some(Touched::Scrubbed(ms)) = out.get() else {
-            panic!("the click was not reported as a scrub: {:?}", out.get())
+        let Some(Touched::Pressed(ms)) = out.get() else {
+            panic!("the click was not reported as a press: {:?}", out.get())
         };
         // The middle of the panel, read against the view the panel says it is
         // showing. Answering for the view it was handed instead puts this
@@ -2034,9 +2108,9 @@ mod tests {
         let marked = what_was_touched(None, true, true, false, 5_000);
         assert!(matches!(marked, Some(Touched::Marked(5_000))), "{marked:?}");
 
-        // A plain click keeps scrubbing while the controls are open.
-        let scrubbed = what_was_touched(None, false, true, false, 5_000);
-        assert!(matches!(scrubbed, Some(Touched::Scrubbed(5_000))), "{scrubbed:?}");
+        // A plain click still moves the playhead while the controls are open.
+        let pressed = what_was_touched(None, false, true, false, 5_000);
+        assert!(matches!(pressed, Some(Touched::Pressed(5_000))), "{pressed:?}");
 
         // And alt over a cue still moves the cue: a press that took hold of
         // something is about that thing, whatever is held down.
@@ -2052,7 +2126,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_click_on_the_waveform_still_scrubs_while_the_grid_is_being_corrected() {
+    fn a_plain_click_on_the_waveform_still_moves_the_playhead_while_the_grid_is_corrected() {
         // Through the real panel, because this is the half the harness can
         // drive and the half a DJ would notice first if it broke.
         let out = std::cell::Cell::new(None);
@@ -2072,6 +2146,8 @@ mod tests {
                 words: &[],
                 aligning: true,
                 looping: None,
+                snapping: None,
+                waiting: None,
             };
             // Kept rather than overwritten: `Harness::run` steps frames until
             // the window settles, and the quiet frame after a click reports
@@ -2096,8 +2172,8 @@ mod tests {
         }
 
         assert!(
-            matches!(out.get(), Some(Touched::Scrubbed(_))),
-            "a plain click stopped scrubbing once the controls were open: {:?}",
+            matches!(out.get(), Some(Touched::Pressed(_))),
+            "a plain click stopped moving the playhead once the controls were open: {:?}",
             out.get()
         );
     }
@@ -2124,6 +2200,8 @@ mod tests {
                 words: &[],
                 aligning: false,
                 looping: None,
+                snapping: None,
+                waiting: None,
             };
             reported.set(show(ui, &nothing).zoom);
         });
@@ -2702,6 +2780,8 @@ mod tests {
                 words: &[],
                 aligning: false,
                 looping: None,
+                snapping: None,
+                waiting: None,
             }
         }
 

@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Every grid, set of cues and set of phrases a track has had, so an older one
 //! can be put back.
 //!
@@ -108,6 +109,10 @@ pub struct Version {
     pub kept_cues: bool,
     #[serde(default)]
     pub kept_phrases: bool,
+    /// As [`Track::players_clock`]. One kept before that is counted as it now
+    /// is by [`crate::timeline::version_now`].
+    #[serde(default)]
+    pub players_clock: bool,
 }
 
 impl Version {
@@ -128,6 +133,7 @@ impl Version {
             kept_grid: track.from_rekordbox.grid,
             kept_cues: track.from_rekordbox.cues,
             kept_phrases: track.from_rekordbox.phrases,
+            players_clock: track.players_clock,
         }
     }
 
@@ -305,7 +311,23 @@ fn file(folder: &Path, id: u32, added: u64) -> PathBuf {
 
 /// Every version kept of a track, oldest first. None is not an error.
 pub fn read(folder: &Path, track: &Track) -> Result<Vec<Version>> {
-    read_file(&file(folder, track.id, track.added))
+    let mut versions = read_file(&file(folder, track.id, track.added))?;
+    let first = versions.first().filter(|first| first.kept_grid).cloned();
+    for version in &mut versions {
+        *version = crate::timeline::version_now(version, track, first.as_ref());
+    }
+    Ok(versions)
+}
+
+/// A track as it was before anything was done to it here, where a grid came
+/// from rekordbox and has changed since. As it was kept, on whichever clock.
+pub fn first(folder: &Path, track: &Track) -> Option<Version> {
+    if !track.from_rekordbox.grid {
+        return None;
+    }
+    let text = std::fs::read_to_string(file(folder, track.id, track.added)).ok()?;
+    let first: Version = serde_json::from_str(text.lines().next()?).ok()?;
+    first.kept_grid.then_some(first)
 }
 
 fn read_file(at: &Path) -> Result<Vec<Version>> {

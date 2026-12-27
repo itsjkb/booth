@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! The delta, and the checks that run before a byte is copied.
 //!
 //! This is the one screen that must never be wrong. Everything it reports is
@@ -543,6 +544,14 @@ pub fn fingerprint(track: &Track) -> u64 {
     // same reason as the genre.
     if let Some(levelled) = &track.levelled {
         eat(format!("levelled {:.1}", levelled.lufs).as_bytes());
+    }
+    // An mp3 written before the waveform and the grid were counted from where
+    // a player starts has both of them out on the drive, and nothing else here
+    // would say so. The name of the file is asked and not the file: this is
+    // worked out for every track on every drive, on the thread that paints.
+    let mp3 = track.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    if mp3 && track.players_clock {
+        eat(b"from where a player starts");
     }
     hash
 }

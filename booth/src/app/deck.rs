@@ -15,6 +15,7 @@ use std::sync::Arc;
 use egui::{pos2, vec2, Align, Align2, Layout, Mesh, Pos2, Rect, Response, Vec2};
 
 use super::preview::GROUND;
+use super::quantize::STEP_HELP;
 use super::workspace::{Inks, Quiet};
 use super::*;
 use crate::config::{clock, Counting};
@@ -37,6 +38,9 @@ pub(super) struct Deck {
     behind: Option<Arc<preview::Pictures>>,
     measured: Option<Measured>,
     pub(super) clock: Clock,
+    /// Where the playhead was last put by the music, and where the pictures are
+    /// to have it: see [`App::drawn_playhead`].
+    pub(super) shown: Option<(u32, u32)>,
     /// How loud it was before it was silenced.
     loud: f32,
 }
@@ -48,6 +52,7 @@ impl Default for Deck {
             behind: None,
             measured: None,
             clock: Clock::default(),
+            shown: None,
             loud: 1.0,
         }
     }
@@ -68,10 +73,11 @@ const COLUMNS: usize = 2000;
 /// Where the music is in between the moments the sound card says so.
 ///
 /// It says so once a buffer, which is every eleven to twenty-three
-/// milliseconds, and a window that draws every sixteen then moves the record
-/// by nothing, by one step or by two. On a playhead crossing a still picture
-/// nobody would see it. On a picture crossing a still playhead it is a judder
-/// from edge to edge.
+/// milliseconds, and how good its word is for the moments between is up to the
+/// device. Where it is no good a window that draws every sixteen moves the
+/// record by nothing, by one step or by two. On a playhead crossing a still
+/// picture nobody would see it. On a picture crossing a still playhead it is a
+/// judder from edge to edge.
 #[derive(Default)]
 pub(super) struct Clock {
     /// When it was last read, and what it said.
@@ -148,6 +154,13 @@ struct Laid {
 
 /// The sleeve and everything beside it when the deck is down to one line.
 const LINE: f32 = 64.0;
+
+/// Between the two rows of buttons beside the play button.
+const ROWS_APART: f32 = 4.0;
+
+/// How far a row of buttons may run past its column, which is the margin round
+/// the word on the last of them.
+const SPARE: f32 = 4.0;
 
 impl Places {
     pub(super) fn new(window: f32) -> Self {
@@ -358,7 +371,14 @@ fn play_button(ui: &mut Ui, place: Rect, playing: bool, waiting: bool, enabled: 
 }
 
 /// One hot cue as a pad: its letter, what it is called and when it comes.
-pub(super) fn pad(ui: &mut Ui, size: Vec2, letter: u8, cue: Option<&CueMark>) -> Response {
+/// Outlined while the deck waits for the beat to go to it on.
+pub(super) fn pad(
+    ui: &mut Ui,
+    size: Vec2,
+    letter: u8,
+    cue: Option<&CueMark>,
+    waits: bool,
+) -> Response {
     let (place, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let letter = char::from(b'A' + letter.saturating_sub(1).min(25));
     let title = cue.map(rolling::cue_title).unwrap_or_default();
@@ -400,6 +420,10 @@ pub(super) fn pad(ui: &mut Ui, size: Vec2, letter: u8, cue: Option<&CueMark>) ->
     };
     let ink = theme::ink_on(color);
     painter.rect_filled(place, 6.0, fill);
+    if waits {
+        let edge = egui::Stroke::new(2.0_f32, INK);
+        painter.rect_stroke(place, 6.0, edge, egui::StrokeKind::Inside);
+    }
     let letter = mark(ink);
     let from = after(&letter);
     write(place.left() + side, letter, ink);
@@ -639,9 +663,9 @@ impl App {
         let tall = laid.overview.height() - rolling::SECTIONS - 3.0;
         let asked = rolling::overview(&mut place, &picture, levels, Some(rolled.view), tall, true);
         place.add_space(3.0);
-        let strip = rolling::sections(&mut place, &track.phrases, track.duration_secs, &beat_ms);
+        let strip = rolling::sections(&mut place, &track.phrases, picture.duration_secs, &beat_ms);
 
-        self.touched_wave(track, asked.map(wave::Touched::Scrubbed).or(rolled.touched));
+        self.touched_wave(track, asked.or(rolled.touched));
         if let Some(edit) = strip.edit {
             self.pending.push(Pending::EditPhrase { id: track.id, edit });
         }
@@ -691,6 +715,21 @@ impl App {
                 }
             }
             ui.separator();
+            let (mut snap, mut quantize) = (self.config.snap, self.config.quantize);
+            if ui.checkbox(&mut snap, "Snap").on_hover_text(self.snap_help()).clicked() {
+                self.pending.push(Pending::FlipSnap);
+                ui.close();
+            }
+            if ui.checkbox(&mut quantize, "Quantize").on_hover_text(self.quantize_help()).clicked()
+            {
+                self.pending.push(Pending::FlipQuantize);
+                ui.close();
+            }
+            let step = format!("Grid lines: {}", self.config.grid_step.label().to_lowercase());
+            ui.menu_button(step, |ui| self.step_items(ui)).response.on_hover_text(STEP_HELP);
+            ui.separator();
+            self.quantize_items(ui, track);
+            ui.separator();
             if ui
                 .add_enabled(!self.zoom.is_fit(), egui::Button::new("Show 32 beats"))
                 .on_hover_text(
@@ -713,7 +752,8 @@ impl App {
         });
     }
 
-    /// Play, the beat loops and the grid.
+    /// Play, and beside it two rows: the beat loops and the way into the grid,
+    /// and under them what the grid does to a press.
     fn deck_transport(&mut self, ui: &mut Ui, track: &Track, place: Rect) {
         let round = (place.height() - 4.0).min(58.0);
         let play = Rect::from_center_size(
@@ -723,14 +763,23 @@ impl App {
         self.deck_play(ui, play, track);
 
         ui.set_clip_rect(place.expand(2.0).intersect(ui.clip_rect()));
-        ui.add_space(round + 8.0);
-        let tall = (place.height() * 0.5).clamp(26.0, 30.0);
+        let beside = place.with_min_x(play.right() + 8.0);
+        let tall = ((place.height() - ROWS_APART) / 2.0).floor();
+        let upper = beside.with_max_y(beside.top() + tall);
+        let lower = beside.with_min_y(beside.bottom() - tall);
+        self.loop_buttons(&mut at(ui, "loops", upper, sideways()), track, upper);
+        self.grid_buttons(&mut at(ui, "snap and quantize", lower, sideways()), lower);
+    }
+
+    /// The beat loops, and the way into the tools for a grid that is wrong.
+    fn loop_buttons(&mut self, ui: &mut Ui, track: &Track, place: Rect) {
+        let tall = place.height();
         // What there is room for, most used first. A narrow sleeve is a narrow
         // column, and half a button is worse than one in a menu.
-        let mut left = place.right() - play.right() - 8.0;
+        let mut left = place.width();
         let mut fits = |button: &Quiet<'_>, ui: &Ui| {
             left -= button.width(ui);
-            left >= -4.0
+            left >= -SPARE
         };
 
         let player = self.player.as_ref().filter(|player| player.loaded() == Some(track.id));
@@ -778,6 +827,46 @@ impl App {
                 .clicked()
         {
             self.editing_grid = !self.editing_grid;
+        }
+    }
+
+    /// Snap, Quantize, and how far apart the lines are that they go by.
+    ///
+    /// In amber while they are on, where the panels that open are only a shade
+    /// lighter: an open panel can be seen to be open, and nothing but these says
+    /// what the next press is going to do.
+    fn grid_buttons(&mut self, ui: &mut Ui, place: Rect) {
+        // Lit, two that touch are one.
+        const APART: f32 = 3.0;
+        ui.spacing_mut().item_spacing.x = APART;
+        let lamp = |button: Quiet<'static>, on: bool| {
+            button.on(on).inks(Inks::lamp(PLAY)).tall(place.height()).tight()
+        };
+        // As it is just now, so that holding ⌘ is seen to turn it round.
+        let snap = lamp(Quiet::text("Snap"), self.snapping());
+        let quantize = lamp(Quiet::text("Quantize"), self.config.quantize);
+        let step = Quiet::text(self.config.grid_step.short()).opens().tall(place.height()).tight();
+        // What is left of the row with all three on it. The letter rekordbox's
+        // own decks have, where there is not room for the word as well as for
+        // how far apart the lines are.
+        let left = |quantize: &Quiet<'_>, ui: &Ui| {
+            let three = snap.width(ui) + quantize.width(ui) + step.width(ui);
+            place.width() + SPARE - three - 2.0 * APART
+        };
+        let quantize = match left(&quantize, ui) >= 0.0 {
+            true => quantize,
+            false => lamp(Quiet::text("Q").named("Quantize"), self.config.quantize),
+        };
+        let fits = left(&quantize, ui) >= 0.0;
+
+        if ui.add(snap).on_hover_text(self.snap_help()).clicked() {
+            self.pending.push(Pending::FlipSnap);
+        }
+        if ui.add(quantize).on_hover_text(self.quantize_help()).clicked() {
+            self.pending.push(Pending::FlipQuantize);
+        }
+        if fits {
+            step.menu(ui, |ui| self.step_items(ui)).on_hover_text(STEP_HELP);
         }
     }
 
@@ -895,7 +984,7 @@ impl App {
         let mut place = at(ui, "whole record", whole, Layout::top_down(Align::Min));
         let tall = whole.height();
         let asked = rolling::overview(&mut place, &picture, levels, None, tall, false);
-        self.touched_wave(track, asked.map(wave::Touched::Scrubbed));
+        self.touched_wave(track, asked);
     }
 
     /// A deck with nothing on it, which is a new collection or a search that
@@ -1052,6 +1141,7 @@ pub(super) fn memory_mark(ui: &mut Ui, cue: Option<&CueMark>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::Phrase;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
@@ -1170,6 +1260,168 @@ mod tests {
         harness.hover_at(pos2(280.0, 30.0));
         harness.step();
         assert_eq!(*harness.state(), 1.0);
+    }
+
+    /// Five minutes at 120 BPM with a kick on every beat from the first second
+    /// on, and nothing between them. `given` is the length the track has
+    /// against it, in seconds, where the picture has three hundred.
+    fn kicks(name: &str, given: f64) -> App {
+        let dir =
+            std::env::temp_dir().join(format!("booth-kicks-{name}-{given}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut library = Library::new();
+        let id = library.add(Path::new("/music/a.mp3"));
+        let track = library.get_mut(id).unwrap();
+        (track.has_grid, track.bpm, track.duration_secs) = (true, 120.0, given);
+        track.downbeat_ms = Some(1_000);
+        let section = |start_ms, end_ms, kind: &str| Phrase { start_ms, end_ms, kind: kind.into() };
+        track.phrases = vec![section(1_000, 151_000, "intro"), section(151_000, 299_000, "drop")];
+        let mut app = App::assemble(
+            library,
+            dir.join("library.json"),
+            Config::default(),
+            dir.join("config.json"),
+            String::new(),
+        );
+        app.selected = Some(id);
+        // A hundred and fifty columns a second, so seventy-five to a beat.
+        let mut bands = vec![0; 3 * 150 * 300];
+        for kick in (150..150 * 300).step_by(75) {
+            bands[3 * kick] = 127;
+        }
+        app.waveform = Some((id, bands));
+        app
+    }
+
+    /// What a length can be out by: nothing, the silence in front of an mp3
+    /// measured without it, and a second, for rekordbox writes whole ones.
+    const GIVEN: [f64; 4] = [300.0, 299.949, 299.0, 301.0];
+
+    /// How far a line is from the kick nearest it, in points. A kick starts
+    /// where the first of the bars it is drawn as does.
+    fn off_the_kicks(line: f32, bars: &[f32]) -> f32 {
+        let starts = |bar: &&f32| !bars.iter().any(|other| (0.1..1.5).contains(&(*bar - other)));
+        bars.iter().filter(starts).map(|kick| (kick - line).abs()).fold(f32::MAX, f32::min)
+    }
+
+    /// The pixel the kick starts in, and half a line's width.
+    const ON_IT: f32 = 1.5;
+
+    #[test]
+    fn the_decks_lines_are_on_the_kicks_to_the_end_whatever_length_the_track_was_given() {
+        for given in GIVEN {
+            let mut app = kicks("deck", given);
+            // Four seconds across, so that the twentieth of a second an mp3 can
+            // be out by is seventeen points.
+            app.zoom = wave::Zoom { start: 0.0, span: 4.0 / 300.0 };
+            let size = vec2(1600.0, 390.0);
+            let laid = Places::new(1000.0).laid(Rect::from_min_size(Pos2::ZERO, size));
+            let (music, whole) = (laid.wave, laid.overview);
+            let mut harness = Harness::builder().with_size(size).build_ui_state(
+                move |ui, app: &mut App| {
+                    let track = app.library.tracks[0].clone();
+                    app.deck_waves(ui, &track, &laid);
+                },
+                app,
+            );
+            // Each of them on a beat.
+            for playhead in [3_000, 151_000, 297_000] {
+                let of = format!("{given} s, at {playhead} ms");
+                harness.state_mut().playhead_ms = Some(playhead);
+                harness.run();
+                let (mut bars, mut lines, mut across_it) = (vec![], vec![], vec![]);
+                for clipped in &harness.output().shapes {
+                    match &clipped.shape {
+                        egui::Shape::Mesh(mesh) if music.contains(mesh.vertices[0].pos) => {
+                            bars.extend(mesh.vertices.chunks(4).map(|bar| bar[0].pos.x));
+                        }
+                        egui::Shape::Rect(drawn) if music.contains(drawn.rect.center()) => {
+                            let on_a_beat = [43, 16].map(Color32::from_white_alpha);
+                            if on_a_beat.contains(&drawn.fill) || drawn.fill == Color32::WHITE {
+                                lines.push(drawn.rect.center().x);
+                            }
+                        }
+                        // The playhead over the whole record, and the sections.
+                        egui::Shape::Rect(drawn) if whole.contains(drawn.rect.center()) => {
+                            let section = drawn.rect.height() == rolling::SECTIONS;
+                            across_it.extend(section.then_some(drawn.rect.left()));
+                            let head = drawn.fill == Color32::WHITE;
+                            across_it.extend(head.then_some(drawn.rect.center().x));
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(lines.len() > 7, "{of}: only {} lines", lines.len());
+                for line in lines {
+                    let off = off_the_kicks(line, &bars);
+                    assert!(off <= ON_IT, "{of}: the line at {line} is {off} off its kick");
+                }
+                if playhead == 151_000 {
+                    let [head, _, second] = across_it[..] else { panic!("{of}: {across_it:?}") };
+                    assert!((second - head).abs() < 1.0, "{of}: {second}, and the music {head}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_has_the_playhead_where_it_will_be_heard_until_somebody_moves_it() {
+        let mut app = kicks("shown", GIVEN[0]);
+        let track = app.library.tracks[0].clone();
+        let drawn_at = |app: &App, secs: f64| {
+            let picture = app.picture(&track, &[], app.config.deck_paint, wave::Zoom::default());
+            let at = f64::from(picture.position.unwrap()) * picture.duration_secs;
+            assert!((at - secs).abs() < 1e-3, "drawn at {at} s, for {secs}");
+        };
+        app.playhead_ms = Some(40_000);
+        drawn_at(&app, 40.0);
+        app.deck.shown = Some((40_000, 40_033));
+        drawn_at(&app, 40.033);
+        // Pressed somewhere else, in the frame that is being drawn.
+        app.playhead_ms = Some(60_000);
+        drawn_at(&app, 60.0);
+    }
+
+    #[test]
+    fn the_classic_waveforms_lines_are_on_the_kicks_as_well() {
+        for given in GIVEN {
+            let mut app = kicks("classic", given);
+            // Four seconds again, half way in, where the second section starts.
+            // No beat is right on either edge, where its kick would be outside.
+            app.zoom = wave::Zoom { start: 149.1 / 300.0, span: 4.0 / 300.0 };
+            let mut harness = Harness::builder().with_size(vec2(1200.0, 200.0)).build_ui_state(
+                |ui, app: &mut App| {
+                    let track = app.library.tracks[0].clone();
+                    app.draw_wave(ui, &track);
+                },
+                app,
+            );
+            harness.run();
+            let strip = harness.get_by_label("phrases").rect();
+            let (mut bars, mut lines) = (vec![], vec![]);
+            for clipped in &harness.output().shapes {
+                match &clipped.shape {
+                    egui::Shape::LineSegment { points, .. } => lines.push(points[0].x),
+                    egui::Shape::Rect(drawn) if drawn.rect.top() >= strip.top() => {
+                        // Where the drop starts, which is on a beat too.
+                        let inside = strip.x_range().contains(drawn.rect.left() - 1.0);
+                        lines.extend(
+                            (inside && drawn.rect.width() > 1.0).then_some(drawn.rect.left()),
+                        );
+                    }
+                    egui::Shape::Rect(drawn) if drawn.rect.width() <= 1.0 => {
+                        bars.push(drawn.rect.left());
+                    }
+                    _ => {}
+                }
+            }
+            assert!(lines.len() > 7, "{given} s: only {} lines", lines.len());
+            for line in lines {
+                let off = off_the_kicks(line, &bars);
+                assert!(off <= ON_IT, "{given} s: the line at {line} is {off} off its kick");
+            }
+        }
     }
 
     #[test]

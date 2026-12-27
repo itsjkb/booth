@@ -60,9 +60,17 @@ name, and a click on it goes there. The eight pads are the eight hot cues; the
 mark beside the volume is the memory one.
 
 **The deck folds down to a line** from the button at its top right, for when it is
-the list that wants the room. **Track details**, next to that, opens a panel with
-what the deck has no room for: the names, to be edited, what was measured, the
-jobs that can be run on this one track, its tags, its stems and its words.
+the list that wants the room. **Track details**, next to that, opens the
+inspector for the selected row. The title and artist stay above four tabs.
+
+- **Details** shows the album, year, tempo, key and file information. Scroll down
+  for analysis, tags and tracks that mix well with this one.
+- **Cues** lists hot cues and memory cues in time order. Click a cue to jump to
+  it. A saved hot loop starts looping.
+- **Stems** shows which parts are ready and lets you make them.
+- **Lyrics** shows the words, cue analysis and repeated lines.
+
+**Edit details** and the **…** menu stay at the bottom as you scroll.
 
 **The classic layout is still there**, under **Windows**: the list in the middle
 with the waveform under it, the details always at the side, and the batch buttons,
@@ -213,8 +221,10 @@ an ignored typo silently widens a search and looks like it worked.
 
 ## Editing
 
-**Names.** The inspector's title, artist, album and year are editable. What
-reaches the file itself is a setting with three levels:
+**Names.** Choose **Edit details** in the inspector to change the title,
+artist, album or year. **Save** applies your changes. Selecting another track
+also saves them, so choose **Revert** first to discard a change. The **Write
+tags** setting controls what reaches the file.
 
 - **never** — the collection keeps the names to itself.
 - **only where the file is blank** (the default) — a fingerprint lookup that
@@ -274,11 +284,10 @@ drive by itself.
 
 ## Doing one track at a time
 
-Every batch job has a single-track twin. **Track details** has
-**Analyse**, **Identify**, **Make stems**, **Cue from lyrics**, **Cue from
-vocals** and **Find lyrics** for whatever is selected, and right-clicking any
-row offers the first five plus play, **Guess genre**, copy-into-library, copy the
-path, and remove.
+Open **…** at the bottom of the inspector for **Analyse**, **Identify**,
+**Make stems**, **Cue from lyrics** and **Cue from vocals**. The **Lyrics**
+tab has **Find lyrics**. Right-clicking a row also offers playback, **Guess
+genre**, copying the file into the library, copying its path and removal.
 
 **Removing can be undone.** A removed track's file stays where it is, but its
 cues, grid, tags and places in playlists go with it, and none of those can be
@@ -397,6 +406,17 @@ their parent in the list.
 Between two different records nothing carries: the new one starts at its own
 beginning rather than at wherever the last one's playhead happened to be.
 
+**The playhead is where you hear it.** Music goes to the sound device a while
+before it comes out: 41 to 52 ms on a MacBook's own speakers, and more on wireless
+headphones. So the device is asked how late it is, and a cue put down by ear, a new
+loop and the time all go by what is coming out of it and not by how far the deck
+has got. Pressed anywhere, the playhead is there at once and stands there until the
+sound is. Stopping leaves it where you heard it when you pressed. A frame takes a
+while to be seen as well, about a thirtieth of a second, so the pictures are drawn
+that far on, and a line of the grid goes under the playhead with its kick. What a
+device says of itself is all there is to go by: one that keeps quiet about a delay
+is late by that much.
+
 One deck, and it audition only: no pitch, no sync, no mixing. The track is
 decoded whole in the background so that seeking anywhere is instant, which is
 what checking cues is made of. A file whose rate differs from the output
@@ -404,11 +424,11 @@ device's is resampled on the way out.
 
 **Cues.** Click the waveform to put the playhead somewhere, then press an empty
 cue button to place a cue there. A full button jumps the playhead to it;
-shift-click clears it; dragging its line on the waveform moves it. Everything is
-snapped on the way in — hot cues to the beat, the memory cue to the bar, because
-starting a track mid-bar is a different mistake from starting it four
-milliseconds early. A track with no grid can still be marked up: the cue is what
-you are sure of.
+shift-click clears it; dragging its line on the waveform moves it. With Snap on
+it goes to the grid on the way in — a hot cue to the beat, the memory cue to the
+bar, because starting a track mid-bar is a different mistake from starting it
+four milliseconds early. A track with no grid can still be marked up: the cue is
+what you are sure of.
 
 **A hot cue can be a loop**, and its button reads `G↻`. Pressing it plays the
 loop over and over, as a CDJ does, until **L** or the **↻** on the transport
@@ -417,9 +437,9 @@ it too. Right-click a hot cue to make it a loop of 1, 2, 4 or 8 bars, counted on
 the grid, or to take the loop off. It goes on the drive as a loop.
 
 **4 and 8, on the transport, start a loop of that many beats** at the beat
-nearest the deck. In a loop, 4 halves it and 8 doubles it, whichever button
-started it. The loop that is running is shaded on the waveform. Starting one
-needs a grid; halving and doubling do not.
+nearest the deck, or right where it is with Snap off. In a loop, 4 halves it and
+8 doubles it, whichever button started it. The loop that is running is shaded on
+the waveform. Starting one needs a grid; halving and doubling do not.
 
 **A hot cue set while a loop is running saves the loop**, from the loop's start
 rather than the playhead. While a hot loop plays, 4 and 8 change the length
@@ -455,8 +475,8 @@ than quoting a rule nothing measured.
 **The phrase strip is editable.** A detector working from onset strength gets a
 good many boundaries right and some plainly wrong, and a wrong one is worth
 less than none — it is a lie about where the drop is, on the strip a player
-draws. So **drag a boundary** to move it, snapped to the bar like the memory
-cue: a section that starts three beats into a bar is a section in the wrong
+draws. So **drag a boundary** to move it, and it goes to a bar line whatever Snap
+says: a section that starts three beats into a bar is a section in the wrong
 place however carefully it was dragged. The cues marking that section go with
 it, the hot cue called `drop` and the memory cue called `Drop 1 · 32 bars`,
 whose bar count is said again for its new length and for the section before;
@@ -489,6 +509,50 @@ width there is nowhere to scroll to, so nothing moves.
 Cue times, names and the track's names all go through the drive delta, so an
 edit shows as *changed* on the next sync — except a cue's name, which the player
 never sees.
+
+### Snap and Quantize
+
+Two switches beside the play button, in amber while they are on. Both are on to
+start with, and right-clicking the waveform has them too.
+
+**Snap is where things land.** A press on the waveform, a cue and a loop go to
+the nearest line of the grid, and a memory cue to the nearest bar line. An amber
+line under the pointer shows which one before the press. Dragging the record is
+free, and with the track stopped the playhead goes to its line when it is let go.
+Hold **⌘** for the other way round: free for the one cue that belongs on a
+pickup, or on the grid for one press with Snap off. **S** switches it.
+
+**Quantize is when jumps happen.** While a track plays, pressing a cue, a hot
+loop or the waveform waits for the next beat, as a CDJ does with QUANTIZE lit, so
+the jump is in time. Until then the pad has an outline and a faint playhead
+stands where it is going. A cue a little before its beat, on a pickup, is jumped
+to as much before the next one. A press that is only just late, by up to 45
+milliseconds after the beat was heard, is not made to wait for another whole beat:
+it goes at once, and as far past the cue as it was late, which is in time too. With
+the track stopped nothing waits. **Q** switches it.
+
+**How far apart the lines are** is the button after those, for both of them: a
+bar, a beat, or a half, a quarter or an eighth of one. Zoom in on the deck and the
+lines between the beats are drawn too. Quantize is only its **Q** where there is
+no room for the word, as on most laptops, and in the smallest windows this third
+button is left out; how far apart the lines are is still in the menu on the
+waveform.
+
+While **Grid** is open a press on the waveform goes exactly where it is put and
+nothing waits, because the grid is then the thing that is wrong. Neither switch
+changes what a player does with a stick: that is QUANTIZE in
+[Player settings](#player-settings).
+
+**Quantize cues puts the cues a track already has on its grid.** It is under
+**Prepare**, for everything that is selected or showing, and on a right-click on
+the waveform for one track. **To the beat** moves each cue to the beat it is
+nearest. **To the bar** moves it to the nearest bar line, and the sections Booth
+found with it; a cue for something sung goes to its beat, because a singer starts
+where a singer starts, and sections rekordbox found stay where a player shows
+them. A cue about half way between two lines could be meant for either, so it
+stays, and the count of those is said. A loop keeps its length, and End stays
+where the sound stops. **Undo** is over the list for three minutes, and each
+track's cues from before stay in **Restore grid, cues or phrases…** after that.
 
 ## Identifying tracks
 
@@ -992,6 +1056,23 @@ alone put the bar right on six and this puts it right on all eleven. On a
 record where neither the backbeat nor the harmony says much it is still a
 guess, and the analysis log says so; the fix controls below are for those.
 
+**Sections start on it.** They were counted in bars from the first beat heard,
+whichever beat of its bar that was, so on a record that opens on the four every
+section came out a beat off, and the cues on it with it. They are counted from
+the first bar line now. On 64 tracks whose grid and phrases rekordbox had found,
+56 per cent of the sections started on one of rekordbox's bar lines, and 73 per
+cent do now; most of the rest are tracks where the two disagree about the one.
+
+**A first beat could be rounded away.** A track that opens on a kick has that
+kick a few milliseconds to one side or the other of the line fitted through all
+of them. On one side of it the grid began on the second kick: on 16 of those 64.
+It is kept now where anything at all is heard there.
+
+**A track that keeps rekordbox's grid is analysed on that grid.** Its own grid
+used to be found all the same, and thrown away after the sections and cues had
+been put on it. On the grid the track keeps, 99 per cent of the sections are on
+its bar lines, and 64 per cent start where one of rekordbox's phrases does.
+
 ### Correcting a grid by hand
 
 A tracker is right about most records and wrong about a few, and the few are
@@ -1020,8 +1101,53 @@ guessing at the middle of the track.
 
 **The cues are not moved.** A grid correction is a statement about the bar
 lines, not about the moments: a fix for a tempo that quietly threw away the cue
-set would be a fix nobody could afford to press. Re-cue from the words or the
-arrangement afterwards if the moments moved too.
+set would be a fix nobody could afford to press. **Quantize cues**, on a
+right-click on the waveform, takes them to the new lines afterwards, and re-cueing
+from the words or the arrangement finds them again if the moments moved too.
+
+### Where time is counted from
+
+A line of the grid, a cue and the end of a phrase are all so many milliseconds
+into the track, and into it is counted from **where a player starts playing the
+file**. That is not where the sound starts. An mp3 opens with a stretch of
+nothing that the encoder put there, and one LAME made has a whole frame before
+that, holding its header. The decoder here takes both off, which is right for
+the sound and for any file made from it. rekordbox takes neither off a LAME
+file, and only the header off one FFmpeg made.
+
+How far apart that leaves the two was measured, by laying the waveforms
+rekordbox had stored for a collection over the sound of the same files:
+
+| The file says it was made by | Files | rekordbox starts before the sound by |
+|---|---|---|
+| LAME, 3.97 to 3.100 | 34 | 2,257 samples: 51 ms |
+| FFmpeg, `Lavc57` to `Lavc61` | 54 | 1,105 samples: 25 ms |
+| nothing | 118 | nothing, on all but one of them |
+
+So that much silence is put back in front of an mp3 before it is measured,
+drawn or played, and one number means one moment everywhere: here, in
+rekordbox, and on a stick. A stem is counted from where its record starts,
+whatever its own file has in front of it. The players are taken to count as
+rekordbox does, because they play its grids and cues on the same files; that
+has not been tried on one. AAC was not measured, and is as it was.
+
+What is drawn over a picture is placed by the length of the picture, which is
+its columns, and never by the length written against the track. That one can be
+out: rekordbox writes whole seconds. A line placed by a length that is out
+starts on its kick and is further off the next one all the way to the end.
+
+**A collection from before this is brought round when it is opened**, once.
+Until then what was measured here was counted from the sound, while a grid
+taken from rekordbox was counted as rekordbox does, so its lines were drawn 25
+or 51 ms after the kicks and the cues of an analysis sat that far ahead of the
+lines. What was measured here moves by what its own file has in front of it,
+the length of the track with it, which leaves it exactly where it was in the
+sound. What came from rekordbox was right, and stays, and so does a cue put by
+hand on one of its lines. The collection as it was is copied to
+`library-before-players-clock.json` beside the one that is moved.
+
+The next sync writes the analysis files of every mp3 again, because the
+waveform on the stick starts in the wrong place too.
 
 ### What the collection keeps of a grid
 
@@ -1795,15 +1921,11 @@ recogniser. Cue from vocals listens again every time, because that is what it
 is for. The memory cue the grid is anchored to is never moved, and of the rest
 only the cues Booth placed are replaced.
 
-The inspector shows the words in three panels, in the order they are read:
-**Lyrics**, the words themselves with the time of each line; **Cue Analysis**,
-what the cueing decided and why; and **Lyric Frequencies**, the lines the track
-keeps coming back to, most often first. Each is a few lines tall, so that the
-tags and the file under them stay where they were left whichever track is
-selected, and the first two have **expand** at the right of the heading to open
-them out to fifty lines, and **collapse** to put them back. A lyric is read top
-to bottom, and reading one through a slot a few lines tall is reading it through
-a letterbox.
+In the inspector’s **Lyrics** tab, **Transcript** shows the words and the
+time of each line. **Cue Analysis** explains how Booth placed the cues.
+**Lyric Frequencies** lists repeated lines, most frequent first. Choose
+**expand** beside either of the first two headings to see up to fifty lines,
+or **collapse** to put it back.
 
 Beside **Find lyrics again**, **Copy lyrics** puts the words on the clipboard a line
 to a line, and **Copy with times** puts them there as a lyric file holds them —
@@ -1995,18 +2117,18 @@ analysis, at about thirteen seconds a track on top, and a file that happens to
 be on the disk should not be the same thing as asking for that. Settings says,
 under the path, where the model would be read from, or that none was found.
 
-From then on every track analysed gets a genre: in the Genre column, with the
-model's confidence beside it in the inspector, and on the drive the next time
-it is synced. Tracks analysed before the switch was on are not re-read on their
+Each track analysed from then on gets a genre in the Genre column and on the
+drive at the next sync. Hover over its value in **Details** to see the
+model's confidence. Tracks analysed before the switch was on are not re-read on their
 own — select them and **Analyse** again. The thirteen seconds are the pure-Rust
 runtime's price for nothing to install, and a track under two seconds long is
 too short for the model to hear at all. Switched off again, nothing is taken
 away: a track keeps the genre it was heard to have, and an analysis without
 the model does not erase it.
 
-A file's own genre tag counts too. It is read in when the track is added and
-shown as the file's — in the inspector without a number, since a tag is not a
-measurement — and it goes on the drive like any other. When the model then
+Booth reads a file's own genre tag when you add the track. Hover over the
+genre in **Details** to see if it came from the file. The tag goes on the
+drive like any other. When the model then
 hears the track, what the tag says decides what happens, under the same
 **Tags** setting as the names: a blank is filled in; a tag that already agrees
 is left alone; a tag that says something else waits in **To review**, and the

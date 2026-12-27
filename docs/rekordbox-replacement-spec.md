@@ -1,5 +1,7 @@
 # Booth — a rekordbox replacement
 
+> Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
+
 *Working title. Draft 2, August 2026. §1 and §2 are the pitch; §3 onwards is the
 specification behind it; §14 is what runs today, including what it gets wrong.*
 
@@ -1004,6 +1006,12 @@ click to place the playhead, a button per slot, drag to move, snapped to the bea
 memory cue to the bar. What the player would see goes through the drive delta; what it
 would not — a cue's name, a tag — deliberately does not.
 
+PREP-3's escape is **Snap**, on the deck: off, or for as long as ⌘ is held, a cue goes
+where it is put. How far apart the lines are is chosen, down to an eighth of a beat, and
+**Quantize** makes a jump wait for them while a track plays (`snap.rs`). A cue set before
+a grid edit does not follow the grid by itself: **Quantize cues** takes it there, on
+being asked.
+
 `booth/tests/keeping_a_copy.rs` covers the copy-in rule and the join between editing and
 the delta.
 
@@ -1031,6 +1039,12 @@ about the music and lying about the drive.
   the channel mapping and running off the end are all tested without opening a device. A
   machine with no sound card still gets a library — the transport says so and everything
   else works.
+
+- **`heard.rs`** — how far the deck has got is not what is heard. The sound device is late,
+  by 41 to 52 ms on a laptop's own speakers, and a playhead that does not allow for it puts
+  a cue set by ear that far off its beat. So each buffer leaves a note of when it goes out,
+  the device is asked how long it takes from there, and what is heard is worked back from
+  the two, through loops and jumps.
 
 - **Stems, in the window.** `S` on a selection queues the separation; companion rows
   appear beneath their parents in the browser and on the drive, and play. One row per

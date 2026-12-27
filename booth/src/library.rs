@@ -1074,6 +1074,11 @@ pub struct Track {
     /// program's answer instead, and clears it.
     #[serde(default, skip_serializing_if = "Kept::is_empty")]
     pub from_rekordbox: Kept,
+    /// Whether everything placed in time on this track is counted from where a
+    /// player starts playing its file. `false` is a collection from when what
+    /// was measured here was counted from the sound: see [`crate::timeline`].
+    #[serde(default)]
+    pub players_clock: bool,
     /// The copies **Normalize volume** made of this track and its stems.
     ///
     /// Kept so that a run at another level moves those files instead of
@@ -1325,6 +1330,7 @@ impl Track {
             identified_surely: None,
             protected: false,
             from_rekordbox: Kept::default(),
+            players_clock: true,
             levelled: None,
             heard: None,
         }
@@ -2846,8 +2852,12 @@ fn drawn_from_path(id: u32) -> PathBuf {
     data_dir().join("waveforms").join(format!("{id:08}.from"))
 }
 
-/// The first line of every note: which encoding the bytes beside it are in.
-const BANDS_ENCODING: &str = "bands: low, mid, high, full at 127";
+/// The first line of every note: which encoding the bytes beside it are in, and
+/// where they are counted from.
+const BANDS_ENCODING: &str = "bands: low, mid, high, full at 127, from where a player starts";
+
+/// The same bytes, counted from where the sound starts.
+const FROM_THE_SOUND: &str = "bands: low, mid, high, full at 127";
 
 /// What a picture was drawn from: the files, and what they looked like.
 ///
@@ -2915,10 +2925,52 @@ pub fn cached_waveform(id: u32, sources: &[PathBuf]) -> Option<Vec<u8>> {
     match drawn_from(sources) {
         Some(now) => {
             let noted = std::fs::read_to_string(drawn_from_path(id)).ok()?;
-            (noted == now).then_some(bands)
+            if noted == now {
+                return Some(bands);
+            }
+            from_where_a_player_starts(id, sources, &now)
         }
         None => Some(bands),
     }
+}
+
+/// A picture of these very files that starts where their sound does, moved to
+/// start where a player does, and kept like that.
+///
+/// The rest of it is as good as it was, and drawing it again is a second or two
+/// a track, which a list full of small pictures would show as a list with none.
+/// Only for a track: a stem's picture starts where its record does, which its
+/// own file does not say, and it is drawn again.
+fn from_where_a_player_starts(id: u32, sources: &[PathBuf], now: &str) -> Option<Vec<u8>> {
+    use booth_cli::export::waveform::DETAIL_PER_SECOND;
+
+    /// Bytes a column.
+    const COLUMN: usize = 3;
+    // One at a time, and looked at again once it is this one's turn: the list
+    // and the deck can ask for the same picture together, and moved twice it
+    // would be wrong for good.
+    static MOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = MOVING.lock().ok()?;
+
+    let bands = std::fs::read(waveform_path(id)).ok().filter(|bands| !bands.is_empty())?;
+    let noted = std::fs::read_to_string(drawn_from_path(id)).ok()?;
+    if noted == now {
+        return Some(bands);
+    }
+    let [track] = sources else { return None };
+    let was = now.replacen(BANDS_ENCODING, FROM_THE_SOUND, 1);
+    if companion_of(id).is_some() || noted != was {
+        return None;
+    }
+    let lead = booth_cli::audio::decode::lead_in(track);
+    let silent = (lead.ms() / 1000.0 * DETAIL_PER_SECOND as f64).round() as usize * COLUMN;
+    let mut moved = vec![0; silent];
+    moved.extend_from_slice(&bands);
+    // Without its note first, so that a stop part-way leaves a picture nobody
+    // can vouch for, which is drawn again, and not one that is moved again.
+    let _ = std::fs::remove_file(drawn_from_path(id));
+    cache_waveform(id, sources, &moved).ok()?;
+    Some(moved)
 }
 
 /// Throw away a row's cached picture.
@@ -4715,6 +4767,45 @@ mod a_picture_of_what {
         assert_eq!(cached_waveform(id, &[audio]), Some(vec![4, 5, 6]));
 
         forget_waveform(id);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_starts_with_the_sound_is_moved_to_start_with_the_player() {
+        use booth_cli::audio::encode::{write_file, Codec, EncodeOptions};
+        let (id, dir) = scratch("moved");
+        // A track's number, which has the top bit clear.
+        let id = id & 0x7fff_ffff;
+        let tone = booth_cli::audio::Audio::new(44_100, vec![vec![0.1; 44_100]; 2]).unwrap();
+        for (name, codec, columns) in [("a.mp3", Codec::Mp3, 8), ("a.wav", Codec::Wav, 0)] {
+            let of = [dir.join(name)];
+            write_file(&of[0], &tone, codec, &EncodeOptions::default()).unwrap();
+            // As it was kept before: the same note but for its first line.
+            cache_waveform(id, &of, &[1, 2, 3, 4, 5, 6]).unwrap();
+            let note = std::fs::read_to_string(drawn_from_path(id)).unwrap();
+            let old = note.replacen(BANDS_ENCODING, FROM_THE_SOUND, 1);
+            assert_ne!(old, note);
+            std::fs::write(drawn_from_path(id), old).unwrap();
+
+            // 51 ms is 7.7 of its columns, and three bytes are one of them.
+            let mut moved = vec![0; columns * 3];
+            moved.extend([1, 2, 3, 4, 5, 6]);
+            assert_eq!(cached_waveform(id, &of), Some(moved.clone()), "{name}");
+            assert_eq!(cached_waveform(id, &of), Some(moved), "{name}: moved once");
+        }
+
+        // A stem's starts where its record does, which its own file does not
+        // say, so that one is drawn again.
+        let stem = companion_id(id & 0xffff, Role::Vocals);
+        let of = [dir.join("a.wav")];
+        cache_waveform(stem, &of, &[1, 2, 3]).unwrap();
+        let note = std::fs::read_to_string(drawn_from_path(stem)).unwrap();
+        std::fs::write(drawn_from_path(stem), note.replacen(BANDS_ENCODING, FROM_THE_SOUND, 1))
+            .unwrap();
+        assert_eq!(cached_waveform(stem, &of), None);
+
+        forget_waveform(id);
+        forget_waveform(stem);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

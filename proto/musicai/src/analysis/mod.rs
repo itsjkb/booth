@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Working out what is in a track: where the beats are, how it is put
 //! together, and where a DJ would want to drop a cue.
 //!
@@ -114,17 +115,52 @@ pub fn analyze_with_drums(
 ) -> TrackAnalysis {
     let measured = features::extract(audio);
     let beats = tempo::detect_within(&measured, bpm, genres);
+    arrange(audio, &measured, beats, bands, drums, genres)
+}
+
+/// The same, for a track whose grid somebody keeps: rekordbox's, for one.
+///
+/// `laid` is every beat of that grid from a bar line on. The sections and the
+/// cues are found on it and so are on its lines, which are the ones that are
+/// drawn and that a player counts by. Found on beats tracked here they are on
+/// lines nobody sees, and wherever the two take a different beat for the one,
+/// every one of them is off the bar.
+///
+/// The tempo is still listened for, because the genre that settles its octave
+/// is worth knowing, but nothing is placed by it.
+pub fn analyze_on_grid(
+    audio: &Audio,
+    laid: &[u32],
+    bands: &[u8],
+    drums: Option<&[u8]>,
+    genres: &[Vec<tempo::Genre>],
+) -> TrackAnalysis {
+    let measured = features::extract(audio);
+    let heard = tempo::detect_within(&measured, None, genres);
+    let beats = tempo::Beats { octave: heard.octave, ..tempo::given(laid) };
+    arrange(audio, &measured, beats, bands, drums, genres)
+}
+
+/// What a track is made of, once it is known where its beats are.
+fn arrange(
+    audio: &Audio,
+    measured: &features::Features,
+    beats: tempo::Beats,
+    bands: &[u8],
+    drums: Option<&[u8]>,
+    genres: &[Vec<tempo::Genre>],
+) -> TrackAnalysis {
     let times: Vec<u32> = beats.grid.beats.iter().map(|b| b.time_ms).collect();
-    let structure = structure::detect(&measured, &times);
     // Which of the tracked beats is a bar line. The tracker starts wherever it
     // first heard one, so this is 0 to 3 beats in, and nothing downstream can
     // work it out from the times alone.
     let bar_phase = beats.grid.beats.iter().position(|beat| beat.number == 1).unwrap_or(0);
+    let structure = structure::detect(measured, &times, bar_phase);
     let heard: Vec<tempo::Genre> = genres.iter().flatten().copied().collect();
     let arranged = energy::Arranged::of_genres(&heard);
-    let cues = cues::suggest(&measured, bands, drums, &times, &structure, bar_phase, arranged);
+    let cues = cues::suggest(measured, bands, drums, &times, &structure, bar_phase, arranged);
     let key = key::detect(audio);
-    let intensity = peak_intensity(&measured);
+    let intensity = peak_intensity(measured);
 
     TrackAnalysis {
         grid: beats.grid,
@@ -293,6 +329,29 @@ mod tests {
             analysis.cues.iter().any(|c| (c.time_ms as f64 / 1000.0 - 45.0).abs() < 4.0),
             "nothing was cued where the arrangement changes and the voice enters"
         );
+    }
+
+    #[test]
+    fn a_track_that_keeps_its_grid_has_its_sections_and_cues_on_it() {
+        // The grid somebody else laid, from its third beat as this would hear
+        // it: the bar lines are two beats from where the kicks would put them,
+        // and it is still the one that is drawn and that a player counts by.
+        let laid: Vec<u32> =
+            (2..48 * 4).map(|beat| (520.0 + f64::from(beat) * 468.75).round() as u32).collect();
+        let analysis = analyze_on_grid(&track(), &laid, &[], None, &[]);
+
+        let kept: Vec<u32> = analysis.grid.beats.iter().map(|beat| beat.time_ms).collect();
+        assert_eq!(kept, laid, "the grid is not touched");
+        assert!((analysis.bpm - 128.0).abs() < 0.05, "found {:.2} BPM", analysis.bpm);
+        assert!(analysis.structure.sections.len() >= 3, "{:?}", analysis.structure.sections);
+        for section in &analysis.structure.sections {
+            assert_eq!((section.start_beat - 1) % 4, 0, "off the bar: {section:?}");
+        }
+        // End is where the sound stops, which is nobody's beat.
+        for cue in analysis.cues.iter().filter(|cue| cue.comment.as_deref() != Some("End")) {
+            assert!(laid.contains(&cue.time_ms), "off the grid: {cue:?}");
+        }
+        assert!(analysis.cues.iter().any(|cue| cue.is_hot()));
     }
 
     #[test]

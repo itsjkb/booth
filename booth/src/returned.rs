@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! What changed on a stick while it was away from this computer.
 //!
 //! A CDJ-3000X moves a cue, slides a grid or renames a phrase on the deck and
@@ -37,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use booth_cli::analysis::key::Key;
-use booth_cli::audio::decode::header_secs;
+use booth_cli::audio::decode::{header_secs, lead_in};
 use booth_cli::hash::audio_sha256;
 use booth_cli::recording::{self, Summary};
 use booth_cli::rekordbox::anlz::{self, Analysis};
@@ -260,8 +261,14 @@ pub fn look(ask: &Ask, stop: &AtomicBool) -> Looked {
         let (analysis, marks, stems) = match &written.held {
             Some(held) if still => (None, held.marks, held.stems),
             _ => match read_analysis(root, at) {
-                Ok(found) => {
+                Ok(mut found) => {
                     let marks = marks_on_drive(&found);
+                    // Counted from where the player starts in the file on the
+                    // drive, which may not be the one in the collection.
+                    let there = root.join(row.file_path.trim_start_matches('/'));
+                    if let Some(ours) = files.get(&written.id).filter(|_| there.exists()) {
+                        found.later_by(lead_in(ours).ms() - lead_in(&there).ms());
+                    }
                     (Some(Box::new(found)), marks, digest_of_stems(root, written))
                 }
                 Err(e) => {
@@ -900,7 +907,8 @@ impl Taken {
     /// been changed again since is newer work than the undo is about.
     pub fn undoable(&self, track: &Track) -> News {
         let now = Version::of(track, None);
-        let still = |on: bool, part: Parts| on && now.same(&self.became, part);
+        let became = crate::timeline::version_now(&self.became, track, None);
+        let still = |on: bool, part: Parts| on && now.same(&became, part);
         News {
             parts: Parts {
                 grid: still(self.parts.grid, Parts { grid: true, ..Parts::NONE }),

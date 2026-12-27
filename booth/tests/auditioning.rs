@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Playing a track, from a file on disk to the samples a device would get.
 //!
 //! No device is opened: what is checked is the path from a decoded file to an
@@ -47,7 +48,10 @@ fn a_file_on_disk_becomes_samples_a_device_could_play() {
     let path = scratch.0.join("tone.wav");
     write_tone(&path, 1.0, 44_100);
 
-    let mut runner = Runner::start(Job::Decode { id: 7, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 7, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
 
     let sound = runner
@@ -82,7 +86,10 @@ fn a_track_decoded_at_one_rate_plays_at_another() {
     let path = scratch.0.join("tone.wav");
     write_tone(&path, 1.0, 44_100);
 
-    let mut runner = Runner::start(Job::Decode { id: 1, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 1, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
     let sound = runner
         .drain()
@@ -111,7 +118,10 @@ fn a_file_that_will_not_decode_reports_it_rather_than_playing_nothing() {
     let path = scratch.0.join("broken.wav");
     std::fs::write(&path, b"not a wav").unwrap();
 
-    let mut runner = Runner::start(Job::Decode { id: 1, sources: vec![path] }, Arc::new(|| {}));
+    let mut runner = Runner::start(
+        Job::Decode { id: 1, sources: vec![path.clone()], record: path },
+        Arc::new(|| {}),
+    );
     runner.join();
 
     let updates = runner.drain();
@@ -197,8 +207,114 @@ fn a_deck_stays_in_a_loop_until_it_is_left_and_a_jump_out_leaves_it() {
 
     player.seek_secs(3.0);
     assert_eq!(player.looping(), None, "a jump out of the loop stayed in it");
-    assert!(player.reloop(), "the loop left was not kept to go back into");
-    assert!(player.looping().is_some());
+    let left = player.region_secs().expect("the loop left was not kept to go back into");
+    player.leap_secs(3.0, 0.0, left.0, Some(left));
+    assert_eq!(player.looping(), Some(left));
+}
+
+/// A jump with a wait in it goes when the wait is over and not before, and one
+/// that is still waiting is forgotten when the deck is stopped. Skipped without
+/// a device, as above.
+#[test]
+fn a_jump_waits_as_long_as_it_was_told_to_and_a_deck_that_is_stopped_forgets_it() {
+    use booth::player::Player;
+    use std::time::{Duration, Instant};
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live jump test");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 * 8], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+
+    let from = player.position_secs();
+    player.leap_secs(from, 0.3, 5.0, Some((5.0, 5.5)));
+    assert_eq!(player.leaping(), Some(5.0));
+    let until = Instant::now() + Duration::from_secs(20);
+    while player.leaping().is_some() {
+        assert!(Instant::now() < until, "it never went");
+        // By where the deck is and not by the clock: a machine with a lot to do
+        // looks late, and it is the deck that has to be on time.
+        let at = player.position_secs();
+        assert!(at < from + 0.301 || at >= 5.0, "it went from {from}, and was at {at}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let landed = |player: &Player| {
+        let at = player.position_secs();
+        assert!((5.0..5.5).contains(&at), "in the loop it was sent to, and not at {at}");
+        assert_eq!(player.looping(), Some((5.0, 5.5)));
+    };
+    landed(&player);
+
+    player.leap_secs(player.position_secs(), 0.4, 1.0, None);
+    player.pause();
+    assert_eq!(player.leaping(), None, "a deck that is stopped has nowhere to go");
+    player.play();
+    std::thread::sleep(Duration::from_millis(700));
+    landed(&player);
+}
+
+/// What is heard is a little behind the deck, and where the deck is stopped is
+/// where it was heard. Skipped without a device, as above.
+#[test]
+fn what_is_heard_runs_behind_the_deck_and_is_where_it_stops() {
+    use booth::player::Player;
+    use std::time::Duration;
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live test of what is heard");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 * 8], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in 0..100 {
+        let heard = player.heard_secs();
+        let behind = player.position_secs() - heard;
+        // Headphones can be a fifth of a second late. By a second, or by less
+        // than nothing, and the time was asked of the wrong clock.
+        assert!((0.0..1.0).contains(&behind), "{heard} is heard, {behind} s behind the deck");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    player.pause();
+    let stopped = player.position_secs();
+    assert_eq!(player.heard_secs(), stopped, "it stopped somewhere else than it was heard");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!((player.position_secs(), player.heard_secs()), (stopped, stopped));
+
+    player.play();
+    player.seek_secs(5.0);
+    let (at, _) = player.heard_in(0.0);
+    assert!((5.0..6.0).contains(&at), "sent to 5 s, and shown at {at} until it was heard there");
+}
+
+/// A loop held once the track has run out brings the deck back into it, playing,
+/// and the window is told so. Skipped without a device, as above.
+#[test]
+fn a_loop_held_after_the_end_of_the_track_plays_and_says_that_it_does() {
+    use booth::player::Player;
+    use std::time::{Duration, Instant};
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live test of the end of a track");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 / 4], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+    let until = Instant::now() + Duration::from_secs(20);
+    while player.is_playing() {
+        assert!(Instant::now() < until, "a quarter of a second never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(player.position_secs(), 0.25);
+    assert!(player.hold_loop(0.05, 0.15));
+    assert!(player.is_playing());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!((0.05..0.15).contains(&player.position_secs()));
 }
 
 /// Halving a running loop from its second half keeps the deck in it.
@@ -299,7 +415,8 @@ fn stems_of_different_lengths_sum_to_the_longer_one() {
 }
 
 fn decode(sources: Vec<PathBuf>) -> Sound {
-    let mut runner = Runner::start(Job::Decode { id: 1, sources }, Arc::new(|| {}));
+    let record = sources[0].clone();
+    let mut runner = Runner::start(Job::Decode { id: 1, sources, record }, Arc::new(|| {}));
     runner.join();
     runner
         .drain()

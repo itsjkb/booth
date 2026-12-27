@@ -34,9 +34,11 @@ mod duplicates;
 mod find;
 mod guide;
 mod inbox;
+mod inspector;
 mod performance;
 mod preview;
 mod quality;
+mod quantize;
 mod returned;
 mod rulesets;
 mod tags;
@@ -393,6 +395,8 @@ pub struct App {
     /// The track whose hot cues were last replaced with the ruleset's, the
     /// cues it had, and whether they were being kept as rekordbox's.
     replaced_cues: Option<(u32, Vec<crate::library::CueMark>, bool)>,
+    /// The cues last put on the grid, for as long as there is a way back.
+    quantized: Option<quantize::Quantized>,
     /// The earlier grids, cues and phrases of one track, open to go back to.
     versions: Option<versions::VersionsSheet>,
     /// Models coming down, each batch on a thread of its own.
@@ -450,6 +454,7 @@ pub struct App {
     questions: Vec<crate::identify::Question>,
     /// Tracks whose file says one genre while the model heard another.
     genre_questions: Vec<crate::identify::GenreQuestion>,
+    inspector_tab: inspector::Tab,
     /// The track whose fields are being edited, and the text as typed. Kept
     /// apart from the collection so that a half-typed name is not a name.
     editing: Option<Edit>,
@@ -631,6 +636,8 @@ pub struct App {
     /// where a new cue goes, so it is a position rather than a playing thing —
     /// nothing here makes a sound.
     playhead_ms: Option<u32>,
+    /// Whether ⌘ is held, which turns Snap round for as long as it is.
+    other_way: bool,
     /// A hot loop pressed on a track the deck has not been given yet: track,
     /// start and end in milliseconds. Played once the track lands, so that
     /// pressing a loop and then space is a loop, as it is on a loaded track.
@@ -1241,6 +1248,13 @@ enum Pending {
     PaintAs(wave::Paint),
     /// Turn the transport round: where you are, or what is left.
     CountDifferently,
+    /// Whether what is put down goes to the grid, whether jumps wait for it,
+    /// and how far apart its lines are for both.
+    FlipSnap,
+    FlipQuantize,
+    GridStep(crate::snap::Step),
+    /// Put the cues these tracks already have on their grids.
+    QuantizeCues(Vec<u32>, quantize::To),
     /// Settle one question: the fingerprint's answer, the path's, or the one
     /// the track already had.
     AnswerMatch {
@@ -1260,7 +1274,14 @@ enum Pending {
         id: u32,
         edit: NameEdit,
     },
-    /// Move the deck to a position in a track, if that track is on it.
+    /// Go to a place that was pressed: a cue, somewhere on a waveform, a line of
+    /// the words. In time, with Quantize on: see [`App::go_to`].
+    GoTo {
+        id: u32,
+        time_ms: u32,
+    },
+    /// Move the deck to a position in a track, if that track is on it. At once,
+    /// because it is for a hand that is pulling the playhead along.
     SeekDeck {
         id: u32,
         time_ms: u32,
@@ -1345,6 +1366,13 @@ enum Pending {
     Convert(Vec<u32>),
     /// Bring these to the volume level, however Settings says to.
     Level(Vec<u32>),
+}
+
+enum TrackJobs {
+    All,
+    Menu,
+    Cues,
+    Stems,
 }
 
 /// The four names the inspector lets you edit.
@@ -1540,9 +1568,18 @@ impl App {
         theme::install(&cc.egui_ctx);
         let library_path = Library::default_path();
         let (mut library, status) = match Library::load(&library_path) {
-            Ok(library) => {
+            Ok(mut library) => {
                 let count = library.tracks.len();
-                (library, format!("{count} tracks"))
+                // Before anything is drawn from it, or compared with it when
+                // it is next saved.
+                let status = match crate::timeline::bring_all_round(&mut library, &library_path) {
+                    0 => format!("{count} tracks"),
+                    moved => format!(
+                        "{count} tracks. {} now line up with rekordbox and the players.",
+                        plural(moved, "track")
+                    ),
+                };
+                (library, status)
             }
             // A collection that will not parse must not be replaced with an
             // empty one; the window opens on a scratch library and says so.
@@ -1673,6 +1710,7 @@ impl App {
             ruleset_form: None,
             ruleset_previews: Vec::new(),
             replaced_cues: None,
+            quantized: None,
             versions: None,
             fetching: Vec::new(),
             downloads_open: false,
@@ -1692,6 +1730,7 @@ impl App {
             asking: Vec::new(),
             questions: Vec::new(),
             genre_questions: Vec::new(),
+            inspector_tab: inspector::Tab::Details,
             editing: None,
             pick: None,
             focus_bar: false,
@@ -1755,6 +1794,7 @@ impl App {
             drive_now: std::collections::HashMap::new(),
             drive_broken: Vec::new(),
             playhead_ms: None,
+            other_way: false,
             armed_loop: None,
             loop_cue: None,
             prep_height: PREP_HEIGHT_AT_FIRST,
@@ -2218,6 +2258,8 @@ impl App {
                     .with_inner_size(pane.size())
                     .with_min_inner_size([300.0, 160.0]),
                 |ctx, _class| {
+                    // A key held over a window of its own is only heard there.
+                    self.other_way |= ctx.input(|i| i.modifiers.command);
                     egui::TopBottomPanel::top("pane-bar").frame(bar_frame()).show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -2859,9 +2901,10 @@ impl App {
         // Taken off the deck rather than from the running note of the
         // playhead, because that note only follows the row that is selected
         // and the selection has just moved.
-        let deck = self.player.as_ref().and_then(|player| {
-            Some((player.loaded()?, player.position_secs(), player.is_playing()))
-        });
+        let deck = self
+            .player
+            .as_ref()
+            .and_then(|player| Some((player.loaded()?, player.heard_secs(), player.is_playing())));
 
         match carry(was, id, deck) {
             Carry::Restart => {
@@ -3368,7 +3411,8 @@ impl App {
             let Some(track) = self.library.get(*id) else { continue };
             for companion in self.library.companions(track) {
                 if let Some(sources) = picture_sources(&companion) {
-                    drawing.push(job::Drawable { id: companion.id, sources });
+                    let record = companion.path.clone();
+                    drawing.push(job::Drawable { id: companion.id, sources, record });
                 }
             }
         }
@@ -3606,11 +3650,20 @@ impl App {
             .filter_map(|id| Some((*id, self.library.get(*id)?.stems.drums.clone()?)))
             .collect();
         let octaves = self.tempo_octaves(&ids);
+        // The grids that are kept — see `take_analysis` — so that the cues are
+        // found on the lines they are drawn against.
+        let grids = ids
+            .iter()
+            .filter_map(|id| self.library.get(*id))
+            .filter(|track| track.from_rekordbox.grid)
+            .map(|track| (track.id, beat_times(track)))
+            .collect();
         self.start(Job::Analyze {
             tracks: waiting.clone(),
             drums,
             genre: self.config.genre.clone(),
             octaves,
+            grids,
         });
 
         // And the stems, where there are any. Listening to a record is the
@@ -5490,6 +5543,16 @@ impl App {
         self.precise_cue_tracks(&waiting, again);
     }
 
+    /// Count a track from where the players do, if it was opened before that
+    /// could be told: see [`crate::timeline`].
+    fn bring_round(&mut self, id: u32) {
+        let history = crate::versions::folder(self.saver.path());
+        let Some(track) = self.library.get_mut(id) else { return };
+        if crate::timeline::bring_round(track, &history) {
+            self.prep_changed(id);
+        }
+    }
+
     /// What a levelled track becomes. Split out of `collect` because the
     /// outcomes differ in what they invalidate, and the difference is the
     /// whole point of the setting — a test can say so without a running job.
@@ -5508,7 +5571,12 @@ impl App {
             // of analysis to arrive back at the same answers.
             Outcome::Written(copies) => {
                 crate::info!("#{id} levelled into {}", copies.path.display());
+                self.bring_round(id);
                 if let Some(track) = self.library.get_mut(id) {
+                    // The copy holds the sound and none of what an mp3 has in
+                    // front of it, so a player starts nearer to the music.
+                    let ms = |path| booth_cli::audio::decode::lead_in(path).ms();
+                    crate::timeline::shift(track, ms(&copies.path) - ms(&track.path));
                     track.format = match track.path == copies.path {
                         true => track.format.clone(),
                         false => "flac".into(),
@@ -5666,6 +5734,9 @@ impl App {
                         sound.rate,
                         sound.channels
                     );
+                    // Its file was not to be had when the collection was opened,
+                    // and is now.
+                    self.bring_round(crate::library::family(id));
                     if let Some(player) = &mut self.player {
                         player.load(id, sound);
                         let from_the_top = self.from_the_top.take() == Some(id);
@@ -5936,6 +6007,9 @@ impl App {
                         analyzed.cues.len(),
                         if analyzed.genre.is_empty() { "none" } else { &analyzed.genre }
                     );
+                    // What it is about to be added to, first, or it would have
+                    // cues on two clocks.
+                    self.bring_round(analyzed.id);
                     let cued = self
                         .library
                         .get_mut(analyzed.id)
@@ -5973,6 +6047,7 @@ impl App {
                 }
                 Update::Regridded { id, bpm, grid_confidence, has_grid, beats, beat_ms } => {
                     crate::debug!("re-measured #{id}: {bpm:.2} BPM, {beats} beats");
+                    self.bring_round(id);
                     // The six fields the measurement is allowed to touch. The
                     // cues, the phrases and the key are deliberately not here:
                     // see `App::regrid`.
@@ -8433,6 +8508,7 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         let typing = ctx.memory(|m| m.focused().is_some());
         ctx.input_mut(|i| {
+            self.other_way = i.modifiers.command;
             if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) {
                 self.focus_bar = true;
             }
@@ -8479,6 +8555,13 @@ impl App {
             // there: the question is only ever "in or out of the loop".
             if i.consume_key(egui::Modifiers::NONE, egui::Key::L) {
                 self.pending.push(Pending::ReloopOrExit);
+            }
+            // By their names, and Q is what rekordbox writes on its own.
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Q) {
+                self.pending.push(Pending::FlipQuantize);
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::S) {
+                self.pending.push(Pending::FlipSnap);
             }
             // Escape is the way back out of anything. A sheet is the
             // outermost thing to be inside, so it goes first, one press per
@@ -8730,16 +8813,42 @@ impl App {
     /// The playhead is the deck's when the deck is running and the window's
     /// when it is not — which is what lets a cue be placed by clicking while
     /// something is paused, without playback dragging the marker away.
+    ///
+    /// Where the track is heard to be, that is, and not how far it has been
+    /// handed to the sound device, so that a cue put down by ear is on the kick
+    /// it was meant for. The pictures have it where it will be heard when they
+    /// are seen, and so a line of the grid goes under the playhead with its kick.
     fn follow_playback(&mut self, ctx: &egui::Context) {
+        /// How long after it is drawn a frame is seen, in seconds. It waits for
+        /// the screen to be done with the one before, and is then put together
+        /// with what the other windows have drawn. That is two sixtieths, by
+        /// reckoning and not by measuring: nothing here can say.
+        const SEEN_IN: f64 = 2.0 / 60.0;
+
+        let shown = self.deck.shown.take();
         let Some(player) = &self.player else { return };
         let Some(id) = player.loaded() else { return };
         if !player.is_playing() || self.selected != Some(id) {
             self.deck.clock.stop();
+            if shown.is_some() && self.selected == Some(id) {
+                // It stopped since the last frame, a little further on.
+                self.playhead_ms = Some((player.position_secs() * 1000.0) as u32);
+            }
             return;
         }
         let now = ctx.input(|i| i.time);
-        let position = self.deck.clock.read(now, player.position_secs());
-        self.playhead_ms = Some((position * 1000.0) as u32);
+        let drawn = match player.heard_in(SEEN_IN) {
+            (at, true) => self.deck.clock.read(now, at),
+            // Put there, with the sound of it still to come, so there is nothing
+            // for it to be in between of.
+            (at, false) => {
+                self.deck.clock.stop();
+                at
+            }
+        };
+        let heard = (player.heard_secs() * 1000.0) as u32;
+        self.playhead_ms = Some(heard);
+        self.deck.shown = Some((heard, (drawn * 1000.0) as u32));
         // Sixty times a second while playing, and not at all otherwise: a
         // library browser has no business spinning a core to redraw a static
         // window.
@@ -9579,6 +9688,7 @@ impl App {
             if let Some(again) = show(precise, ui) {
                 self.precise_cue_showing(again);
             }
+            self.quantize_batch(ui, menu);
             // Only with the setting on, the same as the per-track button:
             // with levelling off this is a control whose whole message is
             // that it does nothing, in a strip where every other button acts.
@@ -10102,7 +10212,7 @@ impl App {
         let strip = wave::phrase_strip(
             ui,
             &track.phrases,
-            track.duration_secs,
+            waveform.duration_secs,
             &beat_ms,
             shown.zoom,
             waveform.bands,
@@ -10123,17 +10233,19 @@ impl App {
         paint: wave::Paint,
         zoom: wave::Zoom,
     ) -> wave::Waveform<'a> {
+        let bands = match &self.waveform {
+            Some((id, bands)) if *id == track.id => bands.as_slice(),
+            _ => &[],
+        };
+        let duration_secs = wave::runs_for(bands).unwrap_or(track.duration_secs);
         wave::Waveform {
-            bands: match &self.waveform {
-                Some((id, bands)) if *id == track.id => bands,
-                _ => &[],
-            },
-            duration_secs: track.duration_secs,
+            bands,
+            duration_secs,
             beat_ms,
             cues: &track.cues,
             position: self
-                .playhead_ms
-                .map(|ms| (ms as f64 / (track.duration_secs * 1000.0).max(1.0)) as f32),
+                .drawn_playhead()
+                .map(|ms| (f64::from(ms) / (duration_secs * 1000.0).max(1.0)) as f32),
             paint,
             stems: match &self.envelopes {
                 Some((id, measured)) if *id == track.id => Some(measured),
@@ -10154,16 +10266,29 @@ impl App {
                 .filter(|player| player.loaded() == Some(track.id))
                 .and_then(|player| player.looping())
                 .map(|(start, end)| ((start * 1000.0) as u32, (end * 1000.0) as u32)),
+            snapping: self.drawn_step(),
+            waiting: self.going_to(track.id),
+        }
+    }
+
+    /// The playhead as a picture is to have it: where the music has it when the
+    /// picture is seen, unless it has been put somewhere since that was asked.
+    fn drawn_playhead(&self) -> Option<u32> {
+        match self.deck.shown {
+            Some((heard, drawn)) if self.playhead_ms == Some(heard) => Some(drawn),
+            _ => self.playhead_ms,
         }
     }
 
     /// Do what the pointer asked for on a waveform, whichever one it was on.
     fn touched_wave(&mut self, track: &Track, touched: Option<wave::Touched>) {
         match touched {
+            Some(wave::Touched::Pressed(ms)) => self.press_wave(track, ms),
             Some(wave::Touched::Scrubbed(ms)) => {
                 self.playhead_ms = Some(ms);
                 self.pending.push(Pending::SeekDeck { id: track.id, time_ms: ms });
             }
+            Some(wave::Touched::LetGo) => self.let_go_of_playhead(track),
             Some(wave::Touched::Moved { at, time_ms }) => {
                 self.pending.push(Pending::MoveCue { id: track.id, at, time_ms })
             }
@@ -10200,7 +10325,11 @@ impl App {
                 // which would measure the half of it that has been written.
                 None if !self.foreground_busy() && !self.rendering(track) => {
                     self.re_enveloped.insert(track.id);
-                    self.start(Job::StemEnvelopes { id: track.id, kit: track.stems.clone() });
+                    self.start(Job::StemEnvelopes {
+                        id: track.id,
+                        kit: track.stems.clone(),
+                        record: track.path.clone(),
+                    });
                 }
                 None => {}
             }
@@ -10238,7 +10367,12 @@ impl App {
                 {
                     if let Some(sources) = sources {
                         self.remeasured.insert(track.id);
-                        self.start(Job::Draw(vec![job::Drawable { id: track.id, sources }]));
+                        let record = track.path.clone();
+                        self.start(Job::Draw(vec![job::Drawable {
+                            id: track.id,
+                            sources,
+                            record,
+                        }]));
                     }
                 }
                 None => {}
@@ -10284,7 +10418,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        self.track_jobs(ui, track, true);
+        ui.horizontal_wrapped(|ui| self.track_jobs(ui, track, TrackJobs::All));
     }
 
     /// Everything measured of a track: what it is, what it came to, and whether
@@ -10363,41 +10497,40 @@ impl App {
         ]
     }
 
-    /// The jobs that can be run on one track. `words` is whether finding its
-    /// lyrics is one of them, which it is not where there is a button for that
-    /// over the lyrics themselves.
-    fn track_jobs(&mut self, ui: &mut Ui, track: &Track, words: bool) {
+    /// Share the queue, availability checks and action labels between the
+    /// classic strip, the inspector menu and the two specialised tabs.
+    fn track_jobs(&mut self, ui: &mut Ui, track: &Track, jobs: TrackJobs) {
         // The same three jobs the toolbar runs over everything showing, aimed
         // at the one track in front of you. They are named for what they will
         // do to *this* track rather than generically, because the answer to
         // "will this take twenty minutes" is different for a first pass and a
         // re-run, and a button that hides which one it is cannot be trusted
         // with a stem render.
-        ui.horizontal_wrapped(|ui| {
-            // Asked for while other work runs, these wait their turn in their
-            // queue rather than being refused: they are the queue's to order, and
-            // a button greyed out for the length of a stem render was a track
-            // nobody could do anything with for the length of a stem render.
-            let behind = self.working.first().map(|work| work.runner.name);
-            // Taken as there until the probe has said otherwise, so a track
-            // just selected does not flash up as missing.
-            let there = self.probe.fact(&track.path, &self.config).is_none_or(|fact| fact.exists);
-            let reason = (!there).then_some("the file is not where it was");
+        // Asked for while other work runs, these wait their turn in their
+        // queue rather than being refused: they are the queue's to order, and
+        // a button greyed out for the length of a stem render was a track
+        // nobody could do anything with for the length of a stem render.
+        let behind = self.working.first().map(|work| work.runner.name);
+        // Taken as there until the probe has said otherwise, so a track
+        // just selected does not flash up as missing.
+        let there = self.probe.fact(&track.path, &self.config).is_none_or(|fact| fact.exists);
+        let reason = (!there).then_some("the file is not where it was");
 
-            let offer = |ui: &mut Ui, label: &str, hint: &str| {
-                let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
-                match (reason, behind) {
-                    (Some(why), _) => button.on_disabled_hover_text(why).clicked(),
-                    (None, Some(running)) => button
-                        .on_hover_text(format!(
-                            "{hint}\n\nBooth is busy with {running}. This goes in its queue \
+        let offer = |ui: &mut Ui, label: &str, hint: &str| {
+            let button = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+            match (reason, behind) {
+                (Some(why), _) => button.on_disabled_hover_text(why).clicked(),
+                (None, Some(running)) => button
+                    .on_hover_text(format!(
+                        "{hint}\n\nBooth is busy with {running}. This goes in its queue \
                              and starts as soon as a worker for it is free."
-                        ))
-                        .clicked(),
-                    (None, None) => button.on_hover_text(hint).clicked(),
-                }
-            };
+                    ))
+                    .clicked(),
+                (None, None) => button.on_hover_text(hint).clicked(),
+            }
+        };
 
+        if matches!(jobs, TrackJobs::All | TrackJobs::Menu) {
             if offer(
                 ui,
                 if track.analyzed { "Re-analyse" } else { "Analyse" },
@@ -10413,65 +10546,71 @@ impl App {
             ) {
                 self.pending.push(Pending::Identify(track.id));
             }
-            if offer(
+        }
+        if !matches!(jobs, TrackJobs::Cues)
+            && offer(
                 ui,
                 if track.stems.is_empty() { "Make stems" } else { "Remake stems" },
                 "Split it into vocals, melody and drums. Minutes, not seconds.",
-            ) {
-                self.pending.push(Pending::Separate(track.id));
-            }
-            // Only with the setting on. A button that explains it is off is a
-            // button in the way of the nine tracks in ten that will never be
-            // levelled, and Settings is where the answer to "why not" is.
-            if self.config.normalize != crate::config::Normalize::Off
-                && offer(
-                    ui,
-                    "Normalize volume",
-                    &normalize_help(self.config.normalize, self.config.volume_level),
-                )
-            {
-                self.pending.push(Pending::Level(vec![track.id]));
-            }
-            // Beside the other ways to cue it, and only where cueing it any of
-            // those ways would leave the ruleset's cues off.
-            if self.ruleset_gives_way(track)
-                && ui
-                    .button(rulesets::REPLACE_CUES)
-                    .on_hover_text(
-                        "Swaps this track's hot cues, the ones from rekordbox and the ones you \
+            )
+        {
+            self.pending.push(Pending::Separate(track.id));
+        }
+        if matches!(jobs, TrackJobs::Stems) {
+            return;
+        }
+        // Only with the setting on. A button that explains it is off is a
+        // button in the way of the nine tracks in ten that will never be
+        // levelled, and Settings is where the answer to "why not" is.
+        if !matches!(jobs, TrackJobs::Cues)
+            && self.config.normalize != crate::config::Normalize::Off
+            && offer(
+                ui,
+                "Normalize volume",
+                &normalize_help(self.config.normalize, self.config.volume_level),
+            )
+        {
+            self.pending.push(Pending::Level(vec![track.id]));
+        }
+        // Beside the other ways to cue it, and only where cueing it any of
+        // those ways would leave the ruleset's cues off.
+        if self.ruleset_gives_way(track)
+            && ui
+                .button(rulesets::REPLACE_CUES)
+                .on_hover_text(
+                    "Swaps this track's hot cues, the ones from rekordbox and the ones you \
                          set included, for the ones your ruleset gives it. Memory cues stay.",
-                    )
-                    .clicked()
-            {
-                self.pending.push(Pending::ReplaceCues(track.id));
-            } else if self.replaced_cues.as_ref().is_some_and(|(id, ..)| *id == track.id)
-                && ui
-                    .button(rulesets::PUT_CUES_BACK)
-                    .on_hover_text("Puts back the cues this track had before they were replaced.")
-                    .clicked()
-            {
-                self.pending.push(Pending::PutCuesBack);
-            }
-            if offer(ui, rows::QUICK_CUES, rows::Action::QuickCue.about()) {
-                self.pending.push(Pending::QuickCue(track.id));
-            }
-            if offer(ui, rows::PRECISE_CUES, rows::Action::PreciseCue.about()) {
-                let again = ui.input(|i| i.modifiers.shift);
-                self.pending.push(Pending::PreciseCue(track.id, again));
-            }
-            // Not through `offer`: it reads no audio, so a missing file is no
-            // reason to refuse it.
-            if ui.button(rows::RESTORE).on_hover_text(rows::Action::Restore.about()).clicked() {
-                self.pending.push(Pending::OpenVersions(track.id));
-            }
-            // Its own entry rather than only a step inside the ones above,
-            // because somebody who knows which record this is should be able
-            // to ask for the cheap part: seconds, against minutes of
-            // separation and a recogniser pass.
-            if words && offer(ui, lyrics_verb(track), FIND_LYRICS) {
-                self.pending.push(Pending::FindWords(track.id));
-            }
-        });
+                )
+                .clicked()
+        {
+            self.pending.push(Pending::ReplaceCues(track.id));
+        } else if self.replaced_cues.as_ref().is_some_and(|(id, ..)| *id == track.id)
+            && ui
+                .button(rulesets::PUT_CUES_BACK)
+                .on_hover_text("Puts back the cues this track had before they were replaced.")
+                .clicked()
+        {
+            self.pending.push(Pending::PutCuesBack);
+        }
+        if offer(ui, rows::QUICK_CUES, rows::Action::QuickCue.about()) {
+            self.pending.push(Pending::QuickCue(track.id));
+        }
+        if offer(ui, rows::PRECISE_CUES, rows::Action::PreciseCue.about()) {
+            let again = ui.input(|i| i.modifiers.shift);
+            self.pending.push(Pending::PreciseCue(track.id, again));
+        }
+        // Not through `offer`: it reads no audio, so a missing file is no
+        // reason to refuse it.
+        if ui.button(rows::RESTORE).on_hover_text(rows::Action::Restore.about()).clicked() {
+            self.pending.push(Pending::OpenVersions(track.id));
+        }
+        // Its own entry rather than only a step inside the ones above,
+        // because somebody who knows which record this is should be able
+        // to ask for the cheap part: seconds, against minutes of
+        // separation and a recogniser pass.
+        if matches!(jobs, TrackJobs::All) && offer(ui, lyrics_verb(track), FIND_LYRICS) {
+            self.pending.push(Pending::FindWords(track.id));
+        }
     }
 
     // -- the deck ----------------------------------------------------------
@@ -10540,7 +10679,7 @@ impl App {
         }
         self.from_the_top = None;
         self.loading = Some((id, true));
-        self.start(Job::Decode { id, sources });
+        self.start(Job::Decode { id, sources, record: track.path.clone() });
         if let Some(secs) = from_secs {
             // Remembered for when it lands: the deck cannot be seeked to a
             // position in a track it has not been given yet.
@@ -10637,7 +10776,7 @@ impl App {
         // than the deck when the deck is not on this track, so the reading
         // follows the marker being placed.
         let at_ms = match loaded {
-            true => (player.position_secs() * 1000.0) as u32,
+            true => (player.heard_secs() * 1000.0) as u32,
             false => self.playhead_ms.unwrap_or(0),
         };
         let length = self.config.length;
@@ -10694,9 +10833,12 @@ impl App {
             .filter(|player| player.loaded() == Some(track.id))
             .and_then(|player| player.looping());
         let Some((start, end)) = running else {
+            let from = match self.snapping() {
+                true => format!("the nearest {}", self.config.grid_step.named()),
+                false => "where the playhead is".to_string(),
+            };
             return format!(
-                "Loop {press} beats from the nearest beat. In a loop, 4 halves it and 8 \
-                 doubles it."
+                "Loop {press} beats from {from}. In a loop, 4 halves it and 8 doubles it."
             );
         };
         let with_cue = match self.looped_cue(track) {
@@ -10750,8 +10892,8 @@ impl App {
     ///
     /// One press per cue, the way a player has it: an empty slot takes the
     /// playhead, a full one moves the playhead to it, and shift-clicking clears
-    /// it. Everything is snapped to the grid on the way in, so a cue placed by
-    /// eye still lands on a beat.
+    /// it. With Snap on everything goes to the grid on the way in, so a cue
+    /// placed by eye still lands on a beat.
     fn cue_strip(&mut self, ui: &mut Ui, track: &Track) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -10786,6 +10928,7 @@ impl App {
             CueLook::Pad(_) | CueLook::Mark => Some(self.playhead_ms.unwrap_or(0)),
         };
         let looping = self.active_loop(track.id).is_some();
+        let going_to = self.going_to(track.id);
         let under = self.playhead_cue(track).map(|(at, _)| at);
         let memory = track.cues.iter().filter(|cue| cue.letter == 0).count();
         for letter in letters {
@@ -10820,22 +10963,30 @@ impl App {
                 Some(cue) => Color32::from_rgb(cue.color[0], cue.color[1], cue.color[2]),
                 None => theme::rule(),
             };
+            // Pressed, and waiting for the beat to go to it on. Without a sign
+            // of that a press that does nothing for half a second is pressed
+            // again.
+            let waits = cue.is_some_and(|cue| going_to == Some(cue.time_ms));
             let response = match look {
-                CueLook::Pad(size) => deck::pad(ui, size, letter, cue),
+                CueLook::Pad(size) => deck::pad(ui, size, letter, cue, waits),
                 CueLook::Mark => deck::memory_mark(ui, cue),
-                CueLook::Small => ui.add(
-                    egui::Button::new(RichText::new(&shown).font(theme::mono(10.5)).color(
-                        match cue {
+                CueLook::Small => {
+                    let button = egui::Button::new(
+                        RichText::new(&shown).font(theme::mono(10.5)).color(match cue {
                             Some(_) => theme::booth(),
                             None => theme::dim(),
-                        },
-                    ))
+                        }),
+                    )
                     .fill(match cue {
                         Some(_) => color,
                         None => theme::booth(),
                     })
-                    .min_size(egui::vec2(30.0, 18.0)),
-                ),
+                    .min_size(egui::vec2(30.0, 18.0));
+                    ui.add(match waits {
+                        true => button.stroke(egui::Stroke::new(2.0_f32, theme::text())),
+                        false => button,
+                    })
+                }
             }
             .on_hover_text(match cue {
                 Some(cue) => format!(
@@ -11101,18 +11252,7 @@ impl App {
                     // A saved loop is pressed as a loop, the way a player
                     // has it: it jumps and holds there until it is left.
                     (Some(cue), false) => {
-                        self.playhead_ms = Some(cue.time_ms);
-                        self.pending.push(match cue.loop_end_ms {
-                            Some(end_ms) if letter != 0 && end_ms > cue.time_ms => {
-                                Pending::LoopDeck {
-                                    id: track.id,
-                                    letter,
-                                    time_ms: cue.time_ms,
-                                    end_ms,
-                                }
-                            }
-                            _ => Pending::SeekDeck { id: track.id, time_ms: cue.time_ms },
-                        });
+                        self.pending.push(jump_to_cue(track.id, cue));
                     }
                     (None, _) => {
                         if let Some(time_ms) = at {
@@ -11226,6 +11366,8 @@ impl App {
                     }
                 }
                 ui.label(RichText::new("Waveform").color(theme::dim()).size(theme::SMALL));
+                ui.add_space(10.0);
+                self.grid_switches(ui);
             });
         });
     }
@@ -11242,616 +11384,6 @@ impl App {
         // letter 0" acted on whichever came first however carefully somebody
         // had parked on a different one.
         track.cues.iter().enumerate().find(|(_, cue)| cue.time_ms.abs_diff(at) <= tolerance)
-    }
-
-    fn inspector(&mut self, ui: &mut Ui) {
-        pane_label(ui, "Track details");
-        let Some(track) = self.selected_track().cloned() else {
-            ui.label(RichText::new("nothing selected").color(theme::dim()));
-            self.editing = None;
-            return;
-        };
-
-        // The edit follows the selection: moving to another row is not a reason
-        // to lose what was typed on this one, so it is saved first. It is taken
-        // out of the window's state for the duration, so that the panel can
-        // read the collection while it is being typed into.
-        let mut edit = match self.editing.take() {
-            // Still this track, and still the record's own names: take them
-            // again, so that a lookup or an import that has since written to
-            // the record shows up here rather than being hidden behind a copy
-            // made before it. Anything typed is the person's and is kept.
-            Some(edit) if edit.id == track.id && edit.untouched() => Edit::of(&track),
-            Some(edit) if edit.id == track.id => edit,
-            Some(stale) => {
-                self.apply_edit(stale);
-                Edit::of(&track)
-            }
-            None => Edit::of(&track),
-        };
-
-        let editing = &mut edit;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // The captions over the boxes in the classic layout, whose panel is
-            // narrow, and beside them in the other, where every line under them
-            // is a caption and what it says.
-            let beside = !self.config.classic_layout;
-            let field = |ui: &mut Ui, label: &str, value: &mut String| {
-                let entry = |ui: &mut Ui, caption: egui::Id, value: &mut String| {
-                    ui.add(
-                        egui::TextEdit::singleline(value)
-                            .desired_width(f32::INFINITY)
-                            .font(theme::sans(theme::BODY)),
-                    )
-                    .on_hover_text(format!(
-                        "The track's {}. Save writes it into the file's tags.",
-                        label.to_lowercase()
-                    ))
-                    // Nothing but this says which box is which: without it a
-                    // screen reader announces four unnamed text boxes, and so
-                    // does anything else reading the window through the same
-                    // tree.
-                    .labelled_by(caption);
-                };
-                match beside {
-                    true => ui.horizontal(|ui| {
-                        let caption = caption(ui, label).id;
-                        entry(ui, caption, value);
-                    })
-                    .response,
-                    false => {
-                        let text = RichText::new(label).color(theme::dim()).size(theme::SMALL);
-                        let caption = ui.label(text);
-                        entry(ui, caption.id, value);
-                        caption
-                    }
-                };
-            };
-            field(ui, "Title", &mut editing.names.title);
-            field(ui, "Artist", &mut editing.names.artist);
-            field(ui, "Album", &mut editing.names.album);
-            field(ui, "Year", &mut editing.names.year);
-
-            let changed = editing.differs_from(&track);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(changed, egui::Button::new("Save"))
-                    .on_hover_text("Write these fields into the collection, and into the file's tags.")
-                    .on_disabled_hover_text("Nothing has been changed yet.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CommitEdit);
-                }
-                if ui
-                    .add_enabled(changed, egui::Button::new("Revert"))
-                    .on_hover_text("Put every field back to what the collection says.")
-                    .on_disabled_hover_text("Nothing has been changed yet.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CancelEdit);
-                }
-                if changed {
-                    ui.label(RichText::new("unsaved").color(theme::amber()).size(theme::SMALL));
-                }
-            });
-            // Writing to the file is a separate act from editing the record,
-            // and it is spelled out rather than implied, because it changes
-            // somebody's files.
-            let taggable = booth_cli::tag::tag_kind(&track.path)
-                .is_some_and(|kind| kind.writable());
-            if self.config.write_tags != crate::config::WriteTags::Never {
-                ui.label(
-                    RichText::new(if !taggable {
-                        "The file's own format carries no tags; only the collection changes."
-                    } else if self.config.write_tags == crate::config::WriteTags::Fill {
-                        "Saving also writes these into the file, where it has nothing."
-                    } else {
-                        "Saving also overwrites the tags in the file."
-                    })
-                    .color(theme::dim())
-                    .size(theme::SMALL),
-                );
-            } else if taggable
-                && ui
-                    .button("Write these into the file")
-                    .on_hover_text("Rewrites the tag block. The audio is untouched.")
-                    .clicked()
-            {
-                self.pending.push(Pending::WriteTags(track.id));
-            }
-
-            ui.add_space(10.0);
-            // Only what is known. A track from rekordbox comes in without the
-            // size of its file, and until it is analysed without how it was
-            // sampled, and "0 B" is an answer to neither.
-            let mut file = Vec::new();
-            if track.sample_rate > 0 {
-                file.push(format!("{} kHz", track.sample_rate as f64 / 1000.0));
-            }
-            if track.bytes > 0 {
-                file.push(sync::bytes(track.bytes));
-            }
-            if beside {
-                file.insert(0, track.format.to_uppercase());
-                detail(ui, "Length", &track.duration_text(), true);
-                detail(ui, "File", &file.join(", "), true);
-                detail(ui, "Folder", &folder_of(&track.path), true)
-                    .on_hover_text(track.path.display().to_string());
-            } else {
-                file.splice(..0, [track.duration_text(), track.format.clone()]);
-                ui.label(
-                    RichText::new(file.join(" · ")).font(theme::mono(10.0)).color(theme::dim()),
-                );
-                ui.label(
-                    RichText::new(track.path.display().to_string())
-                        .font(theme::mono(9.5))
-                        .color(theme::dim()),
-                )
-                .on_hover_text(track.path.display().to_string());
-            }
-
-            if let Some(problem) = track.needs_attention() {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} {problem}", theme::WARN))
-                        .color(theme::alert())
-                        .size(theme::SMALL),
-                );
-            }
-
-            // A file that has been moved or deleted since it was scanned. The
-            // record can be forgotten; nothing on disk is touched either way,
-            // which is why this is the one removal offered without asking.
-            // Taken as there, and as in the library, until the probe says.
-            let fact = self.probe.fact(&track.path, &self.config);
-            if fact.is_some_and(|fact| !fact.exists) {
-                ui.add_space(6.0);
-                let (said, color) = match track.path.to_str().is_some_and(crate::missing::is_stream)
-                {
-                    true => ("only ever streamed, so there is no file".to_string(), theme::dim()),
-                    false => {
-                        (format!("{} the file is not where it was", theme::WARN), theme::alert())
-                    }
-                };
-                ui.label(RichText::new(said).color(color).size(theme::SMALL));
-                if ui
-                    .button("Remove from collection")
-                    .on_hover_text("Take it out of the collection and out of every playlist. The file is not touched.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::Forget(track.id));
-                }
-            } else if fact.is_some_and(|fact| !fact.in_library) {
-                // Outside the library folder. Under the default policy this
-                // will already have been copied; this is for the tracks added
-                // before the setting was changed, and for the ones left behind
-                // deliberately.
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} no local copy", theme::WARN))
-                        .color(theme::amber())
-                        .size(theme::SMALL),
-                );
-                if ui
-                    .button("Copy into the library")
-                    .on_hover_text("The original is left where it is.")
-                    .clicked()
-                {
-                    self.pending.push(Pending::Adopt(track.id));
-                }
-            }
-
-            // Under the waveform in the classic layout, where there is room for
-            // them. On the deck there is not, and this is the panel about the
-            // track.
-            if beside {
-                ui.add_space(14.0);
-                pane_label(ui, "Measured");
-                for (name, value, known) in self.measured(&track) {
-                    // Those two have headings of their own further down.
-                    if !matches!(name, "stems" | "words") {
-                        detail(ui, name, &value, known);
-                    }
-                }
-                ui.add_space(8.0);
-                self.track_jobs(ui, &track, false);
-            }
-
-            self.file_tags_section(ui, &track);
-
-            ui.add_space(14.0);
-            pane_label(ui, "Stems");
-            for (name, path) in track.stems.each() {
-                ui.horizontal(|ui| {
-                    let (mark, color) = match path {
-                        Some(_) => (theme::TICK, theme::go()),
-                        None => ("·", theme::dim()),
-                    };
-                    ui.label(RichText::new(mark).color(color));
-                    ui.label(RichText::new(name).color(if path.is_some() {
-                        theme::text()
-                    } else {
-                        theme::dim()
-                    }));
-                });
-            }
-
-            ui.add_space(14.0);
-            // The heading opens the lyric sheet out where there is one, and is
-            // a plain heading over the button and the "not read" line where
-            // there is not, since there is nothing yet to open out.
-            let lyrics_height = match track.lyrics.is_empty() {
-                true => {
-                    pane_label(ui, "Lyrics");
-                    None
-                }
-                false => Some(expandable_pane_label(
-                    ui,
-                    "Lyrics",
-                    &mut self.words_expanded,
-                    &theme::sans(theme::SMALL),
-                )),
-            };
-            // Here rather than only on the strip under the waveform, because
-            // this is the panel the words are read in: somebody looking at
-            // "the words have not been read" should be able to do something
-            // about it without going looking for the button that does.
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(lyrics_verb(&track))
-                    .on_hover_text(FIND_LYRICS)
-                    .clicked()
-                {
-                    self.pending.push(Pending::FindWords(track.id));
-                }
-                if track.lyrics.is_empty() {
-                    return;
-                }
-                if ui.button("Copy lyrics").on_hover_text("Put the lyrics on the clipboard").clicked() {
-                    self.pending.push(Pending::CopyWords { id: track.id, times: false });
-                }
-                // Words a server had only as text have no times to copy, and
-                // a column of zeroes would say they all start at once.
-                let timed = track.lyrics.iter().any(|line| line.start_ms > 0);
-                if ui
-                    .add_enabled(timed, egui::Button::new("Copy with times"))
-                    .on_hover_text(
-                        "Put the lyrics on the clipboard with the time of each line, as a \
-                         lyric file has them: [01:04.20] and the line",
-                    )
-                    .on_disabled_hover_text("These words have no times on them")
-                    .clicked()
-                {
-                    self.pending.push(Pending::CopyWords { id: track.id, times: true });
-                }
-            });
-            ui.add_space(4.0);
-            // The line the room sings is what a DJ recognises a record by
-            // months later, long after the file name and the artwork have gone
-            // out of their head. It is already measured — the cues are placed
-            // off it — and it was only ever shown one line at a time on a
-            // marker.
-            match (track.lyrics.is_empty(), track.refrains.is_empty()) {
-                (true, _) => ui.label(
-                    RichText::new("the words have not been read")
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                ),
-                (false, true) => ui.label(
-                    RichText::new(format!(
-                        "{} \u{2014} no line comes round twice",
-                        plural(track.lyrics.len(), "line")
-                    ))
-                    .color(theme::dim())
-                    .size(theme::SMALL),
-                ),
-                (false, false) => ui.label(
-                    RichText::new(plural(track.lyrics.len(), "line"))
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                ),
-            };
-            // Which it is decides how far to trust a cue that reads oddly: a
-            // recogniser's words are a machine's guess at a vocal and go wrong
-            // in ways that still read like lyrics, where a server's are what
-            // somebody wrote down.
-            if !track.lyrics.is_empty() && !track.words_from.label().is_empty() {
-                ui.label(
-                    RichText::new(track.words_from.label())
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                )
-                .on_hover_text(match track.words_from {
-                    crate::library::WordsFrom::Recogniser => {
-                        "Read off this track's own vocal stem by the recogniser."
-                    }
-                    crate::library::WordsFrom::Server => {
-                        "Looked up on a lyrics server under this track's artist and title, and \
-                         placed against its stem."
-                    }
-                    crate::library::WordsFrom::Beside => {
-                        "Read out of a lyric file sitting next to the track."
-                    }
-                    crate::library::WordsFrom::ByHand => {
-                        "Typed or corrected here, which nothing overwrites on its own."
-                    }
-                    crate::library::WordsFrom::Unsaid => "",
-                });
-            }
-            // What the recogniser thought of its own answer. Shown only when
-            // it is poor, because the useful case is the one where the words
-            // read like a lyric and are not one: a transcript nobody doubts
-            // places cues exactly as confidently as a transcript that is
-            // right, and until now there was nothing on screen to tell them
-            // apart.
-            if let Some(sure) = track.heard_surely.filter(|sure| *sure < POORLY_HEARD) {
-                ui.label(
-                    RichText::new(format!(
-                        "heard poorly \u{2014} {:.0}% sure, so these words may not be the words",
-                        sure * 100.0
-                    ))
-                    .color(theme::amber())
-                    .size(theme::SMALL),
-                )
-                .on_hover_text(
-                    "What the recogniser made of its own answer. A low score usually means it \
-                     wrote plausible words it did not hear, which read like a lyric and cue \
-                     like one.",
-                );
-            }
-            // The words themselves, which until now were kept and never
-            // shown: a line count, a provenance and four repeated lines, and
-            // the lyric they were all drawn from nowhere on screen. What
-            // reaches a player is a comment shortened to fit a four-kilobyte
-            // row, so the collection is the only place the whole thing is.
-            if let Some(height) = lyrics_height {
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("the-words")
-                    .max_height(height)
-                    // As tall as it says whatever room is left: in this egui a
-                    // scroll area inside the inspector's own is otherwise cut
-                    // to what is left of the window below it, which on a
-                    // track low in the inspector made opening it out do
-                    // nothing at all. It still shrinks to a short lyric.
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for line in &track.lyrics {
-                            let said = line.text.trim();
-                            if said.is_empty() {
-                                continue;
-                            }
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                // The time is the control, not the line: a
-                                // lyric sheet whose every line is a button is
-                                // a lyric sheet nobody can select text in.
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(time_text(line.start_ms))
-                                                .font(theme::mono(9.5))
-                                                .color(theme::dim()),
-                                        )
-                                        .sense(egui::Sense::click()),
-                                    )
-                                    .on_hover_text("Go to this line")
-                                    .clicked()
-                                {
-                                    self.playhead_ms = Some(line.start_ms);
-                                    self.pending.push(Pending::SeekDeck {
-                                        id: track.id,
-                                        time_ms: line.start_ms,
-                                    });
-                                }
-                                ui.label(
-                                    RichText::new(said).color(theme::text()).size(theme::SMALL),
-                                );
-                            });
-                        }
-                    });
-            }
-
-            // And why the cues are where they are. The pass that places them
-            // says all this as it goes and used to say it only to the log,
-            // which is a record that lasts until the next thing is logged.
-            if !track.words_decided.is_empty() {
-                ui.add_space(14.0);
-                let height = expandable_pane_label(
-                    ui,
-                    "Cue Analysis",
-                    &mut self.decided_expanded,
-                    &theme::mono(9.5),
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt("what-the-words-decided")
-                    .max_height(height)
-                    // See the lyric sheet's.
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for line in &track.words_decided {
-                            ui.label(
-                                RichText::new(line)
-                                    .font(theme::mono(9.5))
-                                    // The indented lines are the ranking under
-                                    // a heading; the rest are what it did.
-                                    .color(match line.starts_with("  ") {
-                                        true => theme::dim(),
-                                        false => theme::text(),
-                                    }),
-                            );
-                        }
-                    });
-            }
-
-            if !track.refrains.is_empty() {
-            // Every line it comes back to, scrolled rather than the first four,
-            // most often first so the lines worth seeing are the ones in view
-            // without scrolling. Below the account of the cues rather than
-            // above it: the lyric sheet is what is read first, and why the cues
-            // are where they are is what is read next.
-            ui.add_space(14.0);
-            pane_label(ui, "Lyric Frequencies");
-            egui::ScrollArea::vertical()
-                .id_salt("what-it-keeps-saying")
-                .max_height(WORDS_HEIGHT)
-                // See the lyric sheet's.
-                .min_scrolled_height(WORDS_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-            for refrain in &track.refrains {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}\u{d7}", refrain.times()))
-                            .font(theme::mono(10.0))
-                            .color(theme::amber()),
-                    );
-                    // Clickable, because the use for a line you recognise is
-                    // getting to where it lands.
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(&refrain.text)
-                                    .color(theme::text())
-                                    .size(theme::SMALL),
-                            )
-                            .wrap()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("Go to where this line first lands")
-                        .clicked()
-                    {
-                        // Takes the deck with it, the same as clicking a cue:
-                        // a line you half remember is one an ear settles
-                        // faster than an eye.
-                        if let Some(&at) = refrain.at.first() {
-                            self.playhead_ms = Some(at);
-                            self.pending.push(Pending::SeekDeck { id: track.id, time_ms: at });
-                        }
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        refrain
-                            .at
-                            .iter()
-                            .map(|at| time_text(*at))
-                            .collect::<Vec<_>>()
-                            .join(" \u{b7} "),
-                    )
-                    .font(theme::mono(9.5))
-                    .color(theme::dim()),
-                );
-            }
-                });
-            }
-
-            ui.add_space(14.0);
-            pane_label(ui, "Tags");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for tag in &track.tags {
-                    // The chip is the remove control: a separate × per tag
-                    // doubles the number of things in a crowded panel, and a
-                    // tag put back is one click either way.
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tag).size(theme::SMALL).color(theme::text()),
-                            )
-                            .fill(theme::booth_2()),
-                        )
-                        .on_hover_text("Remove")
-                        .clicked()
-                    {
-                        self.pending.push(Pending::RemoveTag(track.id, tag.clone()));
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let room = ui.available_width() - room_beside(ui, "Add");
-                let entry = ui.add(
-                    egui::TextEdit::singleline(&mut self.tag_entry)
-                        .desired_width(room)
-                        .font(theme::sans(theme::BODY))
-                        .hint_text(RichText::new("add a tag").color(theme::dim())),
-                );
-                let entered = entry.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let added = ui
-                    .button("Add")
-                    .on_hover_text("Put this tag on the track. Enter does the same.")
-                    .clicked();
-                if (entered || added) && !self.tag_entry.trim().is_empty() {
-                    self.pending.push(Pending::AddTag(track.id, self.tag_entry.trim().to_string()));
-                }
-            });
-            // The tags already in use, as one click each: a vocabulary that
-            // drifts into `peak`, `Peak` and `peaktime` is a vocabulary that
-            // cannot be queried.
-            let known = self.known_tags();
-            let unused: Vec<&String> =
-                known.iter().filter(|tag| !track.tags.contains(tag)).take(8).collect();
-            if !unused.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for tag in unused {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(tag).size(theme::SMALL).color(theme::dim()),
-                                )
-                                .fill(theme::booth()),
-                            )
-                            .clicked()
-                        {
-                            self.pending.push(Pending::AddTag(track.id, tag.clone()));
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(14.0);
-            pane_label(ui, "Harmonic neighbours");
-            let neighbours: Vec<(u32, String)> = self
-                .library
-                .tracks
-                .iter()
-                .filter(|other| {
-                    other.id != track.id
-                        && !track.key.is_empty()
-                        && query::mixes_with(&track.key, &other.key)
-                        && (other.bpm - track.bpm).abs() < 6.0
-                })
-                .take(5)
-                .map(|other| (other.id, format!("{} — {}", other.artist, other.title)))
-                .collect();
-            if neighbours.is_empty() {
-                ui.label(
-                    RichText::new("none in key and in range")
-                        .color(theme::dim())
-                        .size(theme::SMALL),
-                );
-            }
-            for (id, name) in neighbours {
-                if ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(name).color(theme::text()).size(theme::SMALL),
-                        )
-                        .sense(egui::Sense::click()),
-                    )
-                    .clicked()
-                {
-                    self.pending.push(Pending::Select(id));
-                }
-            }
-        });
-
-        self.editing = Some(edit);
     }
 
     /// Carry out what the panels asked for.
@@ -12198,6 +11730,10 @@ impl App {
                         crate::warn!("could not save the settings: {e:#}");
                     }
                 }
+                Pending::FlipSnap => self.flip_snap(),
+                Pending::FlipQuantize => self.flip_quantize(),
+                Pending::GridStep(step) => self.set_grid(|config| config.grid_step = step),
+                Pending::QuantizeCues(ids, to) => self.quantize_cues(&ids, to),
                 Pending::PaintAs(mode) => {
                     self.config.paint = mode;
                     if let Err(e) = self.config.save(&self.config_path) {
@@ -12274,6 +11810,9 @@ impl App {
                     }
                 }
                 Pending::TogglePlayback(id) => self.toggle_playback(id),
+                Pending::GoTo { id, time_ms } => {
+                    self.go_to(id, f64::from(time_ms) / 1000.0, None);
+                }
                 Pending::SeekDeck { id, time_ms } => {
                     if let Some(player) = &self.player {
                         if player.loaded() == Some(id) {
@@ -12598,19 +12137,12 @@ impl App {
         self.rebuild();
     }
 
-    /// Put a cue at a time, moving one that is already there.
-    ///
-    /// Snapped to the nearest beat, because a cue that is four milliseconds off
-    /// the grid is a cue that stutters when it is pressed. A memory cue —
-    /// letter zero — is snapped to the bar instead: it marks where a track
-    /// starts, and starting one mid-bar is a different mistake.
     /// Move, split, join or rename one of a track's phrase sections.
     ///
-    /// A boundary is snapped to the bar on the way in, like the memory cue and
-    /// for the same reason: a section that starts three beats into a bar is a
-    /// section in the wrong place, however carefully it was dragged. The grid
-    /// is the window's to know, so the snapping happens here rather than in
-    /// the strip that drew the drag or the model that applies it.
+    /// A boundary goes to a bar line whatever Snap says: a section that starts
+    /// three beats into a bar is a section in the wrong place, however carefully
+    /// it was dragged. The grid is the window's to know, so that happens here
+    /// rather than in the strip that drew the drag or the model that applies it.
     fn edit_phrase(&mut self, id: u32, edit: crate::library::PhraseEdit) -> bool {
         use crate::library::PhraseEdit;
         let Some(track) = self.library.get(id) else { return false };
@@ -12679,13 +12211,10 @@ impl App {
     fn move_cue(&mut self, id: u32, at: usize, time_ms: u32) {
         let Some(track) = self.library.get(id) else { return };
         let Some(letter) = track.cues.get(at).map(|cue| cue.letter) else { return };
-        let beats = beat_times(track);
-        // A memory cue takes the coarser grid: it is what the bars are counted
-        // from, so one placed off the bar line re-phrases the whole track.
-        let snapped =
-            snap_to(&beats, time_ms, if letter == 0 { crate::library::BEATS_PER_BAR } else { 1 });
+        let snapped = self.cue_goes(track, letter, time_ms);
 
         let Some(track) = self.library.get_mut(id) else { return };
+        quantize::pin_the_one(track);
         let Some(cue) = track.cues.get(at) else { return };
         let renamed = renamed_for_the_words(cue, snapped, &track.lyrics, &track.sounds);
         let Some(cue) = track.cues.get_mut(at) else { return };
@@ -12737,14 +12266,12 @@ impl App {
     /// for when it lands, the way a plain hot cue moves the playhead that the
     /// track then starts from.
     fn press_loop(&mut self, id: u32, letter: u8, time_ms: u32, end_ms: u32) {
-        let Some(player) = &self.player else { return };
-        self.loop_cue = Some((id, letter));
-        if player.loaded() == Some(id) {
-            self.armed_loop = None;
-            player.enter_loop(time_ms as f64 / 1000.0, end_ms as f64 / 1000.0);
-        } else {
-            self.armed_loop = Some((id, time_ms, end_ms));
+        if self.player.is_none() {
+            return;
         }
+        self.loop_cue = Some((id, letter));
+        let start = f64::from(time_ms) / 1000.0;
+        self.go_to(id, start, Some((start, f64::from(end_ms) / 1000.0)));
     }
 
     /// The loop this track is in, in seconds: the one playing if the track is
@@ -12793,10 +12320,11 @@ impl App {
         let saved = self.looped_cue(track);
         let on_deck = self.player.as_ref().filter(|player| player.loaded() == Some(id));
         let at = match on_deck {
-            Some(player) => player.position_secs(),
+            Some(player) => player.heard_secs(),
             // Not on the deck yet: the playhead is where it will start.
             None => self.playhead_ms.unwrap_or(0) as f64 / 1000.0,
         };
+        let at = self.cue_goes(track, 1, (at * 1000.0).round() as u32);
         let (start, end) = match beat_loop(&beats, at, looping, press as usize, duration_secs) {
             Ok(span) => span,
             Err(why) => {
@@ -12835,15 +12363,11 @@ impl App {
         if self.selected.is_none() || player.loaded() != self.selected {
             return;
         }
-        match player.looping() {
-            Some(_) => player.exit_loop(),
-            None => {
-                if player.reloop() {
-                    if let Some((start, _)) = player.region_secs() {
-                        self.playhead_ms = Some((start * 1000.0) as u32);
-                    }
-                }
-            }
+        let region = player.region_secs();
+        match (player.looping(), region, self.selected) {
+            (Some(_), ..) => player.exit_loop(),
+            (None, Some((start, _)), Some(id)) => self.go_to(id, start, region),
+            _ => {}
         }
     }
 
@@ -12887,8 +12411,11 @@ impl App {
         true
     }
 
-    /// Put a cue at a moment, or, for a hot cue set while a loop is active,
-    /// save that loop on it, as a player does.
+    /// Put a cue at a moment, moving one that is already there, or, for a hot
+    /// cue set while a loop is active, save that loop on it, as a player does.
+    ///
+    /// Where it lands is for [`Self::cue_goes`] to say: a cue four milliseconds
+    /// off the grid stutters when it is pressed.
     ///
     /// The loop is saved from its own start and not from the playhead, which
     /// is somewhere in the middle of it, and is not snapped again: it is
@@ -12897,11 +12424,10 @@ impl App {
     /// counted from it.
     fn place_cue(&mut self, id: u32, letter: u8, time_ms: u32) {
         let Some(track) = self.library.get(id) else { return };
-        let beats = beat_times(track);
         let looped = self.active_loop(id).filter(|_| letter != 0).map(loop_ms);
         let (snapped, loop_end_ms) = match looped {
             Some((start, end)) => (start, Some(end)),
-            None => (snap_to(&beats, time_ms, if letter == 0 { 4 } else { 1 }), None),
+            None => (self.cue_goes(track, letter, time_ms), None),
         };
         if looped.is_some() {
             self.loop_cue = Some((id, letter));
@@ -12910,6 +12436,7 @@ impl App {
             theme::CUE_COLORS[(letter.saturating_sub(1) as usize) % theme::CUE_COLORS.len()];
 
         let Some(track) = self.library.get_mut(id) else { return };
+        quantize::pin_the_one(track);
         match track.cues.iter_mut().find(|cue| cue.letter == letter) {
             // Set afresh, a hot cue is what is being set now, and not still
             // the loop it was somewhere else.
@@ -18554,27 +18081,6 @@ fn expandable_pane_label(ui: &mut Ui, text: &str, expanded: &mut bool, row: &egu
     }
 }
 
-/// A caption at the start of a line in the panel about a track, all of them as
-/// wide as each other so that what they caption lines up.
-fn caption(ui: &mut Ui, label: &str) -> egui::Response {
-    const WIDE: f32 = 60.0;
-    let text = RichText::new(theme::label_text(label)).color(theme::dim()).size(theme::SMALL);
-    let from = ui.cursor().left();
-    let caption = ui.add(egui::Label::new(text).selectable(false));
-    ui.add_space((from + WIDE - caption.rect.right()).max(0.0));
-    caption
-}
-
-/// One thing that is known about a track, or that it is not.
-fn detail(ui: &mut Ui, label: &str, value: &str, known: bool) -> egui::Response {
-    ui.horizontal(|ui| {
-        caption(ui, label);
-        let ink = if known { theme::text() } else { theme::dim() };
-        ui.add(egui::Label::new(RichText::new(value).color(ink)).truncate())
-    })
-    .inner
-}
-
 /// The folder a file is in, from home where it is under it.
 fn folder_of(path: &Path) -> String {
     let folder = path.parent().unwrap_or(path);
@@ -18582,6 +18088,17 @@ fn folder_of(path: &Path) -> String {
     match home.and_then(|home| folder.strip_prefix(home).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => folder.display().to_string(),
+    }
+}
+
+/// A saved hot loop starts looping from either the deck or the inspector.
+fn jump_to_cue(id: u32, cue: &crate::library::CueMark) -> Pending {
+    let letter = cue.letter;
+    match cue.loop_end_ms {
+        Some(end_ms) if letter != 0 && end_ms > cue.time_ms => {
+            Pending::LoopDeck { id, letter, time_ms: cue.time_ms, end_ms }
+        }
+        _ => Pending::GoTo { id, time_ms: cue.time_ms },
     }
 }
 
@@ -19778,10 +19295,11 @@ fn loop_ms((start, end): (f64, f64)) -> (u32, u32) {
 
 /// What pressing 4 or 8 does, as the loop it leaves the deck in, in seconds.
 ///
-/// Out of a loop, either starts one that many beats long at the beat nearest
-/// the deck: the nearest rather than the last one passed, as a player with
-/// quantize on does, so a press a hair early is not a loop a whole beat back.
-/// The deck is not moved, so a loop starting just ahead of it is run into.
+/// Out of a loop, either starts one that many beats long at `at_ms`. That is the
+/// line nearest the deck with Snap on: the nearest rather than the last one
+/// passed, as a player with quantize on does, so a press a hair early is not a
+/// loop a whole beat back. The deck is not moved, so a loop starting just ahead
+/// of it is run into.
 ///
 /// In a loop, 4 halves it and 8 doubles it, from the same start. That is in
 /// seconds rather than counted again on the grid, so that halving and then
@@ -19793,7 +19311,7 @@ fn loop_ms((start, end): (f64, f64)) -> (u32, u32) {
 /// be one the next press could not halve back.
 fn beat_loop(
     beats: &[u32],
-    at_secs: f64,
+    at_ms: u32,
     looping: Option<(f64, f64)>,
     press: usize,
     duration_secs: f64,
@@ -19819,9 +19337,8 @@ fn beat_loop(
         return Err("a beat loop needs a beat grid to count its beats on");
     }
     let duration_ms = (duration_secs * 1000.0) as u32;
-    let start = snap_to(beats, (at_secs * 1000.0).round() as u32, 1);
-    match loop_end_on_grid(beats, start, press, duration_ms) {
-        Some(end) if end - start >= 10 => Ok((start as f64 / 1000.0, end as f64 / 1000.0)),
+    match loop_end_on_grid(beats, at_ms, press, duration_ms) {
+        Some(end) if end - at_ms >= 10 => Ok((at_ms as f64 / 1000.0, end as f64 / 1000.0)),
         _ => Err("too close to the end of the track for a loop"),
     }
 }
@@ -21669,7 +21186,11 @@ mod tests {
                 // rendered, because the decode waited behind the separation.
                 let mut app = app("lanes-decode");
                 let render = hold(&mut app, Queue::Long);
-                app.start(Job::Decode { id: 7, sources: vec![PathBuf::from("/nowhere.flac")] });
+                app.start(Job::Decode {
+                    id: 7,
+                    sources: vec![PathBuf::from("/nowhere.flac")],
+                    record: PathBuf::from("/nowhere.flac"),
+                });
 
                 assert!(app.running(), "the render stopped");
                 assert!(app.foreground_busy(), "the decode is waiting rather than running");
@@ -21683,8 +21204,8 @@ mod tests {
             fn of_two_tracks_asked_for_in_a_row_only_the_second_is_decoded() {
                 let mut app = app("lanes-latest");
                 let busy = hold(&mut app, Queue::Foreground);
-                app.start(Job::Decode { id: 1, sources: Vec::new() });
-                app.start(Job::Decode { id: 2, sources: Vec::new() });
+                app.start(Job::Decode { id: 1, sources: Vec::new(), record: PathBuf::new() });
+                app.start(Job::Decode { id: 2, sources: Vec::new(), record: PathBuf::new() });
 
                 let waiting: Vec<u32> = app
                     .foreground_queued
@@ -21711,7 +21232,11 @@ mod tests {
                 settle(&mut app);
                 assert_eq!(app.loading, Some((7, true)), "a background finish cancelled the load");
 
-                app.start(Job::Decode { id: 7, sources: vec![PathBuf::from("/nowhere.flac")] });
+                app.start(Job::Decode {
+                    id: 7,
+                    sources: vec![PathBuf::from("/nowhere.flac")],
+                    record: PathBuf::from("/nowhere.flac"),
+                });
                 settle(&mut app);
                 assert_eq!(app.loading, None, "the decode failed and the deck is still waiting");
             }
@@ -21744,7 +21269,11 @@ mod tests {
                 };
 
                 let mut app = app("lanes-measured");
-                app.start(Job::Decode { id: 1, sources: vec![records[0].clone()] });
+                app.start(Job::Decode {
+                    id: 1,
+                    sources: vec![records[0].clone()],
+                    record: records[0].clone(),
+                });
                 let alone = wait(&mut app);
 
                 let genre = crate::config::Genre { enabled: true, ..Default::default() };
@@ -21756,9 +21285,14 @@ mod tests {
                     drums: Default::default(),
                     genre,
                     octaves: Default::default(),
+                    grids: Default::default(),
                 });
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                app.start(Job::Decode { id: 1, sources: vec![records[0].clone()] });
+                app.start(Job::Decode {
+                    id: 1,
+                    sources: vec![records[0].clone()],
+                    record: records[0].clone(),
+                });
                 let beside = wait(&mut app);
                 let still_working = app.running();
                 settle(&mut app);
@@ -21793,7 +21327,11 @@ mod tests {
                 records.sort();
                 let decode = |app: &mut App| {
                     let started = std::time::Instant::now();
-                    app.start(Job::Decode { id: 1, sources: vec![records[1].clone()] });
+                    app.start(Job::Decode {
+                        id: 1,
+                        sources: vec![records[1].clone()],
+                        record: records[1].clone(),
+                    });
                     while app.foreground.is_some() {
                         app.collect();
                         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -23354,6 +22892,36 @@ mod tests {
                 });
                 drop(release);
                 assert_eq!(handed, Some([(id, drums)].into_iter().collect()));
+            }
+
+            #[test]
+            fn analysing_a_track_that_keeps_rekordboxs_grid_hands_the_analysis_that_grid() {
+                // Or its sections and cues are found on another one than they
+                // are drawn against, and than the player shows them on.
+                let (mut app, id) = sung("analyse-on-a-grid", &[]);
+                let other = app.library.add(Path::new("/music/measured.flac"));
+                for of in [id, other] {
+                    let track = app.library.get_mut(of).unwrap();
+                    (track.has_grid, track.bpm, track.duration_secs) = (true, 120.0, 300.0);
+                    track.downbeat_ms = Some(1_000);
+                    track.from_rekordbox.grid = of == id;
+                }
+                let laid = beat_times(app.library.get(id).unwrap());
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                app.start(Job::Hold {
+                    queue: Queue::Long,
+                    until: held,
+                    claims: Default::default(),
+                    width: usize::MAX,
+                });
+
+                app.analyze_tracks(&[id, other]);
+                let handed = app.queued.iter().find_map(|job| match job {
+                    Job::Analyze { grids, .. } => Some(grids.clone()),
+                    _ => None,
+                });
+                drop(release);
+                assert_eq!(handed, Some([(id, laid)].into_iter().collect()));
             }
 
             #[test]
@@ -25097,6 +24665,8 @@ mod tests {
                         .with_size(egui::vec2(360.0, 1600.0))
                         .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
                     harness.run();
+                    harness.get_by_label("Lyrics").click();
+                    harness.run();
                     harness.get_by_label("Find lyrics again").click();
                     harness.run();
 
@@ -25218,7 +24788,7 @@ mod tests {
                         .pending
                         .iter()
                         .filter(|want| {
-                            matches!(want, Pending::LoopDeck { .. } | Pending::SeekDeck { .. })
+                            matches!(want, Pending::LoopDeck { .. } | Pending::GoTo { .. })
                         })
                         .collect();
                     assert!(
@@ -26241,12 +25811,11 @@ mod tests {
                     app.rebuild();
                     app.selected = Some(id);
 
-                    // Tall, because the words sit below the tags and the file
-                    // in a scroll area, and what a default-sized harness
-                    // clips is not in the tree to be found.
                     let mut harness = Harness::builder()
                         .with_size(egui::vec2(360.0, 1600.0))
                         .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+                    harness.run();
+                    harness.get_by_label("Lyrics").click();
                     harness.run();
                     harness.get_by_label_contains("heard off the stem");
                     harness.get_by_label_contains("heard poorly");
@@ -26386,6 +25955,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_200.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             for (button, wanted) in [
                 ("Copy lyrics", "hold me closer now\nnothing here but us"),
@@ -26416,6 +25987,8 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 1_200.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
             use egui_kittest::kittest::NodeT;
             let disabled = |label: &str| harness.get_by_label(label).accesskit_node().is_disabled();
@@ -26478,6 +26051,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_600.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             // By the count beside each line, not by the line: the lyric
             // sheet below this panel lists every line of the track, so
@@ -26503,6 +26078,8 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
 
             // `query_all`, because the hook line is quoted in the account of
@@ -26550,13 +26127,16 @@ mod tests {
             // What was missed: the toggle toggled and the panel stayed the
             // size it was, because a scroll area inside the inspector's own is
             // cut to what is left of the window. So this measures the panel
-            // and not the toggle — by how far the tags under it move — in a
+            // and not the toggle — by how far the frequencies below move — in a
             // window too short to hold it, which is the case that failed.
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(420.0, 900.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), with_a_long_lyric("expand"));
             harness.run();
-            let under = |harness: &Harness<'_, App>| harness.get_by_label("Add").rect().top();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
+            let under =
+                |harness: &Harness<'_, App>| harness.get_by_label("Lyric Frequencies").rect().top();
             let row = |font: egui::FontId| {
                 let ctx = egui::Context::default();
                 let mut height = 0.0;
@@ -26610,10 +26190,12 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_600.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), with_a_long_lyric("order"));
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
             let top =
                 |heading: &str| harness.get_by_label(&theme::label_text(heading)).rect().top();
             let (lyrics, analysis, frequencies) =
-                (top("Lyrics"), top("Cue Analysis"), top("Lyric Frequencies"));
+                (top("Transcript"), top("Cue Analysis"), top("Lyric Frequencies"));
             assert!(
                 lyrics < analysis && analysis < frequencies,
                 "{lyrics} {analysis} {frequencies}"
@@ -26627,8 +26209,12 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
             harness.get_by_label_contains("0:44.00").click();
             harness.run();
+            let ctx = harness.ctx.clone();
+            harness.state_mut().apply_pending(&ctx);
 
             assert_eq!(harness.state().playhead_ms, Some(44_000));
         }
@@ -26643,6 +26229,8 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
             harness.get_by_label_contains("hook:");
         }
@@ -26654,11 +26242,10 @@ mod tests {
                 .with_size(egui::vec2(420.0, 1_400.0))
                 .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
 
-            // Headings are drawn spaced out in capitals, so they are looked for
-            // as drawn: asked for as written, these two could never be found.
-            // The lyrics heading stays, over the button that finds the words.
-            harness.get_by_label(&theme::label_text("Lyrics"));
+            harness.get_by_label("Transcript");
             harness.get_by_label_contains("the words have not been read");
             assert!(harness.query_by_label(&theme::label_text("Cue Analysis")).is_none());
             assert!(harness.query_by_label(&theme::label_text("Lyric Frequencies")).is_none());
@@ -26676,6 +26263,8 @@ mod tests {
                 |ui, app: &mut App| app.inspector(ui),
                 inspecting("lookup", "/music/02 Tension.m4a"),
             );
+            harness.run();
+            harness.get_by_label("Edit details").click();
             harness.run();
 
             // What arriving at a fingerprint match does: write the names into
@@ -26701,6 +26290,8 @@ mod tests {
                 |ui, app: &mut App| app.inspector(ui),
                 inspecting("typing", "/music/02 Tension.m4a"),
             );
+            harness.run();
+            harness.get_by_label("Edit details").click();
             harness.run();
             // Focused first: typing goes wherever the keyboard is, and a frame
             // has to pass for the field to have it.
@@ -27966,6 +27557,8 @@ mod tests {
                     .with_size(egui::vec2(400.0, 1200.0))
                     .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
                 harness.step();
+                harness.get_by_label("Edit details").click();
+                harness.run();
                 harness.get_by_label_contains(said);
             }
         }
@@ -28058,6 +27651,8 @@ mod tests {
 
             let mut harness = Harness::new_ui_state(|ui, app: &mut App| app.inspector(ui), app);
             harness.run();
+            harness.get_by_label("Lyrics").click();
+            harness.run();
             // `query_all` for the line and the time: the lyric sheet below
             // this panel shows the same words and the same moments, which is
             // the point of having both and not a clash. What is unique to
@@ -28084,6 +27679,8 @@ mod tests {
             app.rebuild();
 
             let mut harness = Harness::new_ui_state(|ui, app: &mut App| app.inspector(ui), app);
+            harness.run();
+            harness.get_by_label("Lyrics").click();
             harness.run();
             harness.get_by_label_contains("the words have not been read");
         }
@@ -30599,20 +30196,20 @@ mod tests {
     }
 
     #[test]
-    fn out_of_a_loop_4_and_8_loop_that_many_beats_from_the_nearest_beat() {
+    fn out_of_a_loop_4_and_8_loop_that_many_beats_from_where_they_are_asked_to() {
         let beats = half_second_beats();
-        assert_eq!(beat_loop(&beats, 1.2, None, 4, 60.0), Ok((1.0, 3.0)));
-        // Nearest rather than last passed: a press just before a beat is a
-        // loop from that beat, not from the one before it.
-        assert_eq!(beat_loop(&beats, 1.4, None, 8, 60.0), Ok((1.5, 5.5)));
+        assert_eq!(beat_loop(&beats, 1_000, None, 4, 60.0), Ok((1.0, 3.0)));
+        assert_eq!(beat_loop(&beats, 1_500, None, 8, 60.0), Ok((1.5, 5.5)));
+        // Off the beat, which it is with Snap off, it is as long as on one.
+        assert_eq!(beat_loop(&beats, 1_180, None, 4, 60.0), Ok((1.18, 3.18)));
     }
 
     #[test]
     fn in_a_loop_4_halves_it_and_8_doubles_it_from_the_same_start() {
         let beats = half_second_beats();
         let four = Some((10.0, 12.0));
-        assert_eq!(beat_loop(&beats, 11.0, four, 4, 60.0), Ok((10.0, 11.0)));
-        assert_eq!(beat_loop(&beats, 11.0, four, 8, 60.0), Ok((10.0, 14.0)));
+        assert_eq!(beat_loop(&beats, 11_000, four, 4, 60.0), Ok((10.0, 11.0)));
+        assert_eq!(beat_loop(&beats, 11_000, four, 8, 60.0), Ok((10.0, 14.0)));
     }
 
     #[test]
@@ -30622,10 +30219,10 @@ mod tests {
         let beats: Vec<u32> = (0..400).map(|beat| (beat as f64 * 468.75).round() as u32).collect();
         let mut span = (30.0, 30.0 + 4.0 * 0.468_75);
         for _ in 0..5 {
-            span = beat_loop(&beats, span.0, Some(span), 4, 180.0).unwrap();
+            span = beat_loop(&beats, 30_000, Some(span), 4, 180.0).unwrap();
         }
         for _ in 0..5 {
-            span = beat_loop(&beats, span.0, Some(span), 8, 180.0).unwrap();
+            span = beat_loop(&beats, 30_000, Some(span), 8, 180.0).unwrap();
         }
         assert_eq!(span, (30.0, 30.0 + 4.0 * 0.468_75));
     }
@@ -30634,23 +30231,23 @@ mod tests {
     fn halving_stops_at_a_sixteenth_of_a_beat() {
         let beats = half_second_beats();
         let sixteenth = Some((10.0, 10.0 + 0.5 / 16.0));
-        assert!(beat_loop(&beats, 10.0, sixteenth, 4, 60.0).is_err());
+        assert!(beat_loop(&beats, 10_000, sixteenth, 4, 60.0).is_err());
         let eighth = Some((10.0, 10.0 + 0.5 / 8.0));
-        assert_eq!(beat_loop(&beats, 10.0, eighth, 4, 60.0), Ok((10.0, 10.0 + 0.5 / 16.0)));
+        assert_eq!(beat_loop(&beats, 10_000, eighth, 4, 60.0), Ok((10.0, 10.0 + 0.5 / 16.0)));
     }
 
     #[test]
     fn doubling_past_the_end_of_the_track_is_refused_rather_than_cut_short() {
         let beats = half_second_beats();
-        assert!(beat_loop(&beats, 45.0, Some((44.0, 48.0)), 8, 50.0).is_err());
-        assert_eq!(beat_loop(&beats, 45.0, Some((44.0, 48.0)), 4, 50.0), Ok((44.0, 46.0)));
+        assert!(beat_loop(&beats, 45_000, Some((44.0, 48.0)), 8, 50.0).is_err());
+        assert_eq!(beat_loop(&beats, 45_000, Some((44.0, 48.0)), 4, 50.0), Ok((44.0, 46.0)));
     }
 
     #[test]
     fn a_beat_loop_needs_a_grid_but_halving_a_running_loop_does_not() {
-        assert!(beat_loop(&[], 10.0, None, 4, 60.0).is_err());
+        assert!(beat_loop(&[], 10_000, None, 4, 60.0).is_err());
         // A loop a player saved on a track with no grid can still be halved.
-        assert_eq!(beat_loop(&[], 10.0, Some((10.0, 12.0)), 4, 60.0), Ok((10.0, 11.0)));
+        assert_eq!(beat_loop(&[], 10_000, Some((10.0, 12.0)), 4, 60.0), Ok((10.0, 11.0)));
     }
 
     #[test]

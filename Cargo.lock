@@ -736,6 +736,7 @@ dependencies = [
  "image",
  "libc",
  "metaflac",
+ "objc2-core-audio",
  "rayon",
  "rfd",
  "rusqlite",

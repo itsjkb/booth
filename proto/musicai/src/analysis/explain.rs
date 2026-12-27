@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! An analysis written out as text, with the numbers each decision was made on.
 //!
 //! For a developer looking at a track that came out wrong: a downbeat a beat
@@ -136,7 +137,13 @@ fn downbeat(out: &mut String, analysis: &TrackAnalysis) {
     let found = &analysis.downbeat;
     let heard = found.kicks.len();
     if heard == 0 {
-        paragraph(out, "No beats, so no downbeat.");
+        paragraph(
+            out,
+            match analysis.found_beats() {
+                true => "The grid was given rather than found, and says which beat is the one.",
+                false => "No beats, so no downbeat.",
+            },
+        );
         return;
     }
     paragraph(

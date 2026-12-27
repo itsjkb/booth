@@ -2,7 +2,7 @@
 
 //! Every tag in the selected file, in the inspector, and editing them.
 //!
-//! The four fields at the top of the inspector are the collection's: what a
+//! The four fields in Edit details are the collection's: what a
 //! track is called here, written into the file only as the tagging setting
 //! says. This is the other way round. It is the file's own tag block, every
 //! entry in it as the format spells it (see `booth_cli::tag::every`), and an
@@ -108,9 +108,6 @@ fn shown_order(rows: &[Entry]) -> Vec<usize> {
 impl App {
     /// The file's tag block, under the inspector's facts about the file.
     pub(super) fn file_tags_section(&mut self, ui: &mut Ui, track: &Track) {
-        ui.add_space(14.0);
-        pane_label(ui, "Tags in the file");
-
         let kind = booth_cli::tag::tag_kind(&track.path);
         let writable = kind.is_some_and(|kind| kind.writable());
 
@@ -505,6 +502,8 @@ mod tests {
             .with_size(egui::vec2(420.0, 1_400.0))
             .build_ui_state(|ui, app: &mut App| app.inspector(ui), app);
         harness.run();
+        harness.get_by_label("Tags in the file").click();
+        harness.run();
         // A key that is its own plain name is shown once, and names its box.
         let field = harness.get_by_label("LABEL");
         assert_eq!(field.value().as_deref(), Some("Parlophone"));
@@ -519,6 +518,8 @@ mod tests {
         every::write(&path, &[given]).unwrap();
 
         let mut harness = window(app);
+        harness.run();
+        harness.get_by_label("Tags in the file").click();
         harness.run();
         let short = harness.get_by_label("AQADtEmUaE\u{2026}8yXw4k").rect();
         // The file lists its keys alphabetically, which puts this one first.
@@ -554,6 +555,8 @@ mod tests {
         let mut harness = window(app);
         harness.run();
 
+        harness.get_by_label("Tags in the file").click();
+        harness.run();
         // Typed into the box, the way a person would.
         harness.get_by_label("LABEL").click();
         harness.run();
