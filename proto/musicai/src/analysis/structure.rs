@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Working out how a track is put together.
 //!
 //! The method is Foote's: describe each bar by where its energy sits, compare
@@ -345,11 +346,18 @@ fn loud_or_not(intensity: f32, middle: Option<f32>) -> u8 {
 
 /// Find the sections of a track, given where its beats are.
 ///
-/// `beat_times` is in milliseconds, as the grid stores them. Returns an empty
-/// structure when there is not enough track to say anything: fewer than a
-/// couple of phrases, or no beats at all.
-pub fn detect(features: &Features, beat_times: &[u32]) -> Structure {
-    let (bars, variation) = bar_features(features, beat_times);
+/// `beat_times` is in milliseconds, as the grid stores them, and `bar_phase` is
+/// which of them is the first bar line. Returns an empty structure when there
+/// is not enough track to say anything: fewer than a couple of phrases, or no
+/// beats at all.
+///
+/// The bars are counted from the bar line and not from the first beat, which is
+/// wherever the tracker first heard one: on a pickup, or on the two. Counted
+/// from there every section of the record starts that far off the bar, and a
+/// cue put on a drop comes in behind it.
+pub fn detect(features: &Features, beat_times: &[u32], bar_phase: usize) -> Structure {
+    let from_the_one = &beat_times[bar_phase.min(beat_times.len())..];
+    let (bars, variation) = bar_features(features, from_the_one);
     if bars.len() < KERNEL_BARS * 2 {
         return Structure::default();
     }
@@ -360,15 +368,15 @@ pub fn detect(features: &Features, beat_times: &[u32]) -> Structure {
     let novelty =
         if variation < MIN_VARIATION { vec![0.0; bars.len()] } else { novelty_curve(&bars) };
     let boundaries = pick_boundaries(&novelty, bars.len());
-    let intensities = bar_intensity(features, beat_times, bars.len());
+    let intensities = bar_intensity(features, from_the_one, bars.len());
 
     let mut sections = Vec::with_capacity(boundaries.len());
     for (i, &start) in boundaries.iter().enumerate() {
         let end = boundaries.get(i + 1).copied().unwrap_or(bars.len());
         let intensity = mean(&intensities[start..end]);
         sections.push(Section {
-            start_beat: (start * BEATS_PER_BAR) as u16 + 1,
-            end_beat: (end * BEATS_PER_BAR) as u16 + 1,
+            start_beat: (bar_phase + start * BEATS_PER_BAR) as u16 + 1,
+            end_beat: (bar_phase + end * BEATS_PER_BAR) as u16 + 1,
             // Provisional; the pass below needs every section measured first.
             kind: Kind::Down,
             intensity,
@@ -782,6 +790,7 @@ mod tests {
     use super::super::{features, tempo};
     use super::*;
     use crate::audio::Audio;
+    use crate::export::BeatGrid;
 
     const RATE: u32 = 44_100;
     const BPM: f64 = 120.0;
@@ -823,11 +832,12 @@ mod tests {
         Audio::new(RATE, vec![plane.clone(), plane]).unwrap()
     }
 
-    fn analyse(audio: &Audio) -> (Structure, Vec<u32>) {
+    fn analyse(audio: &Audio) -> (Structure, BeatGrid) {
         let f = features::extract(audio);
-        let beats = tempo::detect(&f);
-        let times: Vec<u32> = beats.grid.beats.iter().map(|b| b.time_ms).collect();
-        (detect(&f, &times), times)
+        let grid = tempo::detect(&f).grid;
+        let times: Vec<u32> = grid.beats.iter().map(|b| b.time_ms).collect();
+        let first = grid.beats.iter().position(|beat| beat.number == 1).unwrap_or(0);
+        (detect(&f, &times, first), grid)
     }
 
     /// Which bar each section starts on, counting from the first beat.
@@ -889,7 +899,7 @@ mod tests {
 
     #[test]
     fn sections_are_whole_bars_and_do_not_overlap() {
-        let (structure, times) = analyse(&arrangement(&[
+        let (structure, grid) = analyse(&arrangement(&[
             (16, 1.0, 0.5, 0.3, 0.25),
             (16, 0.0, 0.4, 0.3, 0.0),
             (16, 1.0, 0.5, 0.3, 0.25),
@@ -898,16 +908,38 @@ mod tests {
             assert_eq!(pair[0].end_beat, pair[1].start_beat);
         }
         for section in &structure.sections {
-            assert_eq!((section.start_beat - 1) % 4, 0, "a phrase started mid-bar");
+            let starts_on = &grid.beats[section.start_beat as usize - 1];
+            assert_eq!(starts_on.number, 1, "a phrase started mid-bar");
             assert!(section.end_beat > section.start_beat);
-            assert!(section.end_beat as usize <= times.len() + 4);
+            assert!(section.end_beat as usize <= grid.beats.len() + 4);
+        }
+    }
+
+    #[test]
+    fn a_section_starts_on_the_one_whichever_beat_was_heard_first() {
+        let f = features::extract(&arrangement(&[
+            (16, 1.0, 0.5, 0.3, 0.25),
+            (16, 0.0, 0.4, 0.3, 0.0),
+            (16, 1.0, 0.5, 0.3, 0.25),
+        ]));
+        // The beats as they are played: a bar every two seconds, from half a
+        // second in.
+        let played: Vec<u32> = (0..48 * 4).map(|beat| 500 + beat * 500).collect();
+        for missed in 0..4 {
+            let heard = &played[missed..];
+            let found = detect(&f, heard, (4 - missed) % 4);
+            assert!(found.sections.len() >= 3, "{missed} missed: {:?}", found.sections);
+            for section in &found.sections {
+                let at = heard[section.start_beat as usize - 1];
+                assert_eq!((at - 500) % 2_000, 0, "{missed} missed: off the bar at {at}");
+            }
         }
     }
 
     #[test]
     fn a_track_with_no_beats_has_no_structure() {
         let f = features::extract(&arrangement(&[(8, 1.0, 0.5, 0.3, 0.2)]));
-        assert!(detect(&f, &[]).is_empty());
+        assert!(detect(&f, &[], 0).is_empty());
     }
 
     #[test]
@@ -918,7 +950,7 @@ mod tests {
 
     #[test]
     fn the_song_structure_carries_every_phrase_in_order() {
-        let (structure, _) = analyse(&arrangement(&[
+        let (structure, grid) = analyse(&arrangement(&[
             (16, 0.3, 0.2, 0.0, 0.1),
             (16, 1.0, 0.8, 0.5, 0.4),
             (16, 0.3, 0.2, 0.0, 0.1),
@@ -927,7 +959,8 @@ mod tests {
 
         assert_eq!(song.mood, Mood::High);
         assert_eq!(song.phrases.len(), structure.sections.len());
-        assert_eq!(song.phrases[0].beat, 1);
+        let first = grid.beats.iter().position(|beat| beat.number == 1).unwrap();
+        assert_eq!(song.phrases[0].beat as usize, first + 1, "the first bar line there is");
         assert_eq!(song.end_beat, structure.sections.last().unwrap().end_beat);
         for pair in song.phrases.windows(2) {
             assert!(pair[1].beat > pair[0].beat);

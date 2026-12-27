@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Auditioning: one deck, enough to hear what is being prepped.
 //!
 //! This is not a performance player and is not trying to become one. It exists
@@ -154,6 +155,83 @@ pub fn fill(
     at.min(frames as f64)
 }
 
+/// A jump that is waiting for its moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leap {
+    /// Source frames still to be played before it. Under nought where the moment
+    /// went by before the callback heard of it, which is by a buffer at most.
+    after: f64,
+    /// Where it goes.
+    to: f64,
+    /// The loop there is once it has gone, if any.
+    looping: Option<Span>,
+}
+
+impl Leap {
+    /// A jump at `from`, as the callback has it with playback at `position`.
+    ///
+    /// Playback can have gone round a loop between the window reading where it
+    /// was and this. The wait is then a whole loop too long, which shows, because
+    /// no jump is asked for further off than the loop is long.
+    fn waiting(position: f64, now: Option<Span>, end: f64, leap: &Asked) -> Self {
+        let mut after = leap.from - position;
+        match now.filter(|span| span.holds(position)) {
+            Some(span) if after > span.len() => after -= span.len(),
+            Some(_) => {}
+            // The record runs out first: go then, rather than never.
+            None => after = after.min(end - position),
+        }
+        Self { after, to: leap.to, looping: leap.looping }
+    }
+}
+
+/// [`fill`], with a jump in it if one is waiting and its moment is in this
+/// buffer. Whether it is or not, `leap` is left as it is for the next buffer.
+///
+/// The jump is on the frame it was asked for, not at the edge of a buffer: a
+/// buffer is ten milliseconds or so, and a kick ten milliseconds out is heard.
+/// It keeps the part of a frame it overshot by, as a loop does.
+#[allow(clippy::too_many_arguments)] // `fill`'s own, and what a jump changes
+pub fn fill_to(
+    out: &mut [f32],
+    out_channels: usize,
+    sound: &Sound,
+    position: f64,
+    step: f64,
+    gain: f32,
+    looping: &mut Option<Span>,
+    leap: &mut Option<Leap>,
+) -> f64 {
+    let Some(waiting) = leap else {
+        return fill(out, out_channels, sound, position, step, gain, *looping);
+    };
+    let frames = out.len() / out_channels.max(1);
+    let before = match step > 0.0 {
+        true => (waiting.after / step).ceil().max(0.0) as usize,
+        false => 0,
+    };
+    if before >= frames {
+        waiting.after -= frames as f64 * step;
+        return fill(out, out_channels, sound, position, step, gain, *looping);
+    }
+    let (played, after) = out.split_at_mut(before * out_channels);
+    fill(played, out_channels, sound, position, step, gain, *looping);
+    let to = waiting.to + before as f64 * step - waiting.after;
+    *looping = waiting.looping;
+    *leap = None;
+    fill(after, out_channels, sound, to, step, gain, *looping)
+}
+
+/// A jump as the window asks for it, in source frames.
+struct Asked {
+    /// Where playback will be when it goes, had it played straight on.
+    from: f64,
+    to: f64,
+    looping: Option<Span>,
+    /// Which jump this is, for the window to be told that it went.
+    number: u64,
+}
+
 /// What the window tells the audio callback.
 enum Command {
     Load(Arc<Sound>),
@@ -161,6 +239,8 @@ enum Command {
     Seek(f64),
     /// Start playing a stretch over and over, or stop.
     Loop(Option<Span>),
+    /// Jump when playback gets somewhere, or forget the jump that is waiting.
+    Leap(Option<Asked>),
 }
 
 /// The handful of numbers both threads read.
@@ -173,6 +253,8 @@ struct Shared {
     /// Set when playback reached the end, so the window can show a stopped
     /// transport rather than a playing one that is silent.
     ended: AtomicBool,
+    /// The number of the last jump that waited and went.
+    landed: AtomicU64,
 }
 
 impl Shared {
@@ -203,6 +285,19 @@ pub struct Player {
     /// Whether that loop is playing. The audio thread has its own copy, sent
     /// it through the channel; this one is the window's, for drawing.
     engaged: Cell<bool>,
+    /// The jump that is waiting for its moment, and where the loop will be once
+    /// it has gone, for `region` and `engaged` to be brought round to.
+    waiting: Cell<Option<Waiting>>,
+    /// How many jumps have been asked for, which is what each is numbered by.
+    asked: Cell<u64>,
+}
+
+/// The window's own note of a jump it has asked for.
+#[derive(Clone, Copy)]
+struct Waiting {
+    number: u64,
+    to: f64,
+    looping: Option<Span>,
 }
 
 impl Player {
@@ -223,6 +318,7 @@ impl Player {
             position: AtomicU64::new(0.0f64.to_bits()),
             gain: AtomicU32::new(0.8f32.to_bits()),
             ended: AtomicBool::new(false),
+            landed: AtomicU64::new(0),
         });
         let (commands, inbox) = channel();
 
@@ -239,6 +335,8 @@ impl Player {
             duration_secs: 0.0,
             region: Cell::new(None),
             engaged: Cell::new(false),
+            waiting: Cell::new(None),
+            asked: Cell::new(0),
         })
     }
 
@@ -249,7 +347,9 @@ impl Player {
         self.loaded = Some(id);
         self.shared.set_position(0.0);
         self.shared.ended.store(false, Ordering::Relaxed);
-        // A loop is a place in one record, and means nothing in the next.
+        // A loop is a place in one record, and means nothing in the next. Nor
+        // does a jump to somewhere in it.
+        self.stay();
         self.region.set(None);
         self.engaged.set(false);
         let _ = self.commands.send(Command::Loop(None));
@@ -278,6 +378,7 @@ impl Player {
     }
 
     pub fn pause(&self) {
+        self.stay();
         self.shared.playing.store(false, Ordering::Relaxed);
     }
 
@@ -304,6 +405,7 @@ impl Player {
     /// waveform elsewhere is asking to be elsewhere; a jump inside one stays
     /// in it.
     pub fn seek_secs(&self, secs: f64) {
+        self.stay();
         let frames = (secs.max(0.0) * self.sound_rate as f64).min(self.frames());
         self.shared.set_position(frames);
         self.shared.ended.store(false, Ordering::Relaxed);
@@ -311,6 +413,90 @@ impl Player {
         if self.engaged.get() && !self.region.get().is_some_and(|span| span.holds(frames)) {
             self.exit_loop();
         }
+    }
+
+    /// Jump to `to_secs` once `wait_secs` more have been played, counted from
+    /// `now_secs`, which is where playback was when the wait was worked out. Into
+    /// a loop there, with `looping`; without, a loop that is playing goes on if
+    /// the jump stays inside it and is left if it does not, as for
+    /// [`Player::seek_secs`].
+    ///
+    /// One at a time: a jump asked for while another waits takes its place. So
+    /// does anything else that says where playback is to be, and stopping it.
+    pub fn leap_secs(
+        &self,
+        now_secs: f64,
+        wait_secs: f64,
+        to_secs: f64,
+        looping: Option<(f64, f64)>,
+    ) {
+        if wait_secs <= 0.0 || !self.is_playing() {
+            match looping {
+                Some((start, end)) => {
+                    self.enter_loop(start, end);
+                    // Late, and so as far into the loop as it is late.
+                    if to_secs > start {
+                        self.seek_secs(to_secs);
+                    }
+                }
+                None => self.seek_secs(to_secs),
+            }
+            return;
+        }
+        self.stay();
+        let rate = self.sound_rate as f64;
+        let to = (to_secs.max(0.0) * rate).min(self.frames());
+        let looping = match looping {
+            Some((start, end)) => self.span(start, end),
+            None => self.region.get().filter(|span| self.engaged.get() && span.holds(to)),
+        };
+        let number = self.asked.get() + 1;
+        self.asked.set(number);
+        self.waiting.set(Some(Waiting { number, to, looping }));
+        let from = (now_secs + wait_secs) * rate;
+        let _ = self.commands.send(Command::Leap(Some(Asked { from, to, looping, number })));
+    }
+
+    /// Where the jump that is waiting goes, in seconds, if one is.
+    pub fn leaping(&self) -> Option<f64> {
+        self.settle();
+        let waiting = self.waiting.get()?;
+        (self.sound_rate > 0).then_some(waiting.to / self.sound_rate as f64)
+    }
+
+    /// Bring the window's note of the loop round to a jump that has gone.
+    fn settle(&self) {
+        let Some(waiting) = self.waiting.get() else { return };
+        if self.shared.landed.load(Ordering::Acquire) != waiting.number {
+            return;
+        }
+        self.waiting.set(None);
+        if waiting.looping.is_some() {
+            self.region.set(waiting.looping);
+        }
+        self.engaged.set(waiting.looping.is_some());
+    }
+
+    /// Forget the jump that is waiting, because something else was asked for.
+    fn stay(&self) {
+        self.settle();
+        if self.waiting.take().is_some() {
+            let _ = self.commands.send(Command::Leap(None));
+            // It can go in the moment before the callback hears that it is not
+            // to, and take its loop with it.
+            let looping = self.region.get().filter(|_| self.engaged.get());
+            let _ = self.commands.send(Command::Loop(looping));
+        }
+    }
+
+    /// A stretch of the track loaded, or `None` where there is nothing in it.
+    fn span(&self, start_secs: f64, end_secs: f64) -> Option<Span> {
+        let rate = self.sound_rate as f64;
+        let span = Span {
+            start: (start_secs.max(0.0) * rate).min(self.frames()),
+            end: (end_secs * rate).min(self.frames()),
+        };
+        (self.loaded.is_some() && span.end > span.start).then_some(span)
     }
 
     /// Jump to the start of a loop and play it until told otherwise: what
@@ -337,14 +523,8 @@ impl Player {
     /// rather than at the start of the loop, which would put it off the beat.
     /// Refused, as [`Player::enter_loop`] is, for an end not after the start.
     pub fn hold_loop(&self, start_secs: f64, end_secs: f64) -> bool {
-        let rate = self.sound_rate as f64;
-        let span = Span {
-            start: (start_secs.max(0.0) * rate).min(self.frames()),
-            end: (end_secs * rate).min(self.frames()),
-        };
-        if self.loaded.is_none() || span.end <= span.start {
-            return false;
-        }
+        let Some(span) = self.span(start_secs, end_secs) else { return false };
+        self.stay();
         self.region.set(Some(span));
         self.engaged.set(true);
         let _ = self.commands.send(Command::Loop(Some(span)));
@@ -359,24 +539,20 @@ impl Player {
 
     /// Stop looping and play on from wherever the loop had got to.
     pub fn exit_loop(&self) {
+        self.stay();
         self.engaged.set(false);
         let _ = self.commands.send(Command::Loop(None));
     }
 
-    /// Go back into the loop last left, from its start.
-    pub fn reloop(&self) -> bool {
-        let Some(span) = self.region.get() else { return false };
-        let rate = self.sound_rate as f64;
-        self.enter_loop(span.start / rate, span.end / rate)
-    }
-
     /// The loop playing, in seconds, if one is.
     pub fn looping(&self) -> Option<(f64, f64)> {
+        self.settle();
         self.engaged.get().then(|| self.region_secs()).flatten()
     }
 
     /// The loop last pressed, playing or not, in seconds.
     pub fn region_secs(&self) -> Option<(f64, f64)> {
+        self.settle();
         let rate = self.sound_rate as f64;
         match (self.region.get(), rate > 0.0) {
             (Some(span), true) => Some((span.start / rate, span.end / rate)),
@@ -419,6 +595,8 @@ fn build(
     // the audio thread from ever waiting on the window.
     let mut current: Option<Arc<Sound>> = None;
     let mut looping: Option<Span> = None;
+    let mut leap: Option<Leap> = None;
+    let mut number = 0;
 
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_output_stream(
@@ -429,6 +607,12 @@ fn build(
                         Command::Load(sound) => current = Some(sound),
                         Command::Seek(frames) => shared.set_position(frames),
                         Command::Loop(span) => looping = span,
+                        Command::Leap(None) => leap = None,
+                        Command::Leap(Some(asked)) => {
+                            let end = current.as_ref().map_or(0.0, |sound| sound.frames() as f64);
+                            number = asked.number;
+                            leap = Some(Leap::waiting(shared.position(), looping, end, &asked));
+                        }
                     }
                 }
 
@@ -444,9 +628,15 @@ fn build(
                 let step = sound.rate as f64 / out_rate as f64;
                 let gain = f32::from_bits(shared.gain.load(Ordering::Relaxed));
                 let was = shared.position();
-                let now = fill(out, out_channels, sound, was, step, gain, looping);
+                let waited = leap.is_some();
+                let now =
+                    fill_to(out, out_channels, sound, was, step, gain, &mut looping, &mut leap);
                 shared.set_position(now);
-                if now >= sound.frames() as f64 {
+                if waited && leap.is_none() {
+                    shared.landed.store(number, Ordering::Release);
+                }
+                // One that goes from the very end is still to go.
+                if now >= sound.frames() as f64 && leap.is_none() {
                     shared.ended.store(true, Ordering::Relaxed);
                 }
             },
@@ -649,8 +839,83 @@ mod tests {
             position: AtomicU64::new(0.0f64.to_bits()),
             gain: AtomicU32::new(1.0f32.to_bits()),
             ended: AtomicBool::new(false),
+            landed: AtomicU64::new(0),
         };
         shared.set_position(123_456.75);
         assert_eq!(shared.position(), 123_456.75);
+    }
+
+    /// Fill a buffer with a jump waiting, and say what was played, where it got
+    /// to, and what is left waiting.
+    fn leapt(
+        out: usize,
+        position: f64,
+        step: f64,
+        mut looping: Option<Span>,
+        leap: Leap,
+    ) -> (Vec<f32>, f64, Option<Span>, Option<Leap>) {
+        let sound = ramp(100, 1, 44_100);
+        let mut played = vec![0.0; out];
+        let mut leap = Some(leap);
+        let end = fill_to(&mut played, 1, &sound, position, step, 1.0, &mut looping, &mut leap);
+        (played, end, looping, leap)
+    }
+
+    #[test]
+    fn a_jump_waits_for_its_moment_and_goes_on_the_frame_it_was_asked_for() {
+        let leap = Leap { after: 5.0, to: 50.0, looping: None };
+        let (played, end, _, left) = leapt(3, 10.0, 1.0, None, leap);
+        assert_eq!(played, [10.0, 11.0, 12.0], "not in this buffer");
+        let (played, end, _, left) = leapt(5, end, 1.0, None, left.unwrap());
+        assert_eq!(played, [13.0, 14.0, 50.0, 51.0, 52.0], "in the middle of this one");
+        assert_eq!((end, left), (53.0, None));
+        // On the edge between two it goes at the start of the second.
+        let leap = Leap { after: 3.0, to: 50.0, looping: None };
+        let (_, end, _, left) = leapt(3, 10.0, 1.0, None, leap);
+        let (played, ..) = leapt(2, end, 1.0, None, left.unwrap());
+        assert_eq!(played, [50.0, 51.0]);
+    }
+
+    #[test]
+    fn a_jump_between_two_frames_keeps_the_part_it_overshot_by() {
+        // Three quarters of a frame a step: 10.0, 10.75, 11.5, and the moment is
+        // 11.0. The third is half a frame past it, and so it is past where the
+        // jump goes.
+        let leap = Leap { after: 1.0, to: 50.0, looping: None };
+        let (played, end, ..) = leapt(4, 10.0, 0.75, None, leap);
+        assert_eq!(played, [10.0, 10.75, 50.5, 51.25]);
+        assert_eq!(end, 52.0);
+        // One whose moment went by before it was heard of is that far on.
+        let late = Leap { after: -2.0, to: 50.0, looping: None };
+        assert_eq!(leapt(2, 10.0, 1.0, None, late).0, [52.0, 53.0]);
+    }
+
+    #[test]
+    fn a_jump_leaves_one_loop_and_starts_another() {
+        let four = Span { start: 10.0, end: 14.0 };
+        let there = Span { start: 50.0, end: 52.0 };
+        // Two frames short of the loop's end, and three frames from now: round
+        // the loop once, and out of it a frame after its start.
+        let leap = Leap { after: 3.0, to: 50.0, looping: Some(there) };
+        let (played, _, looping, _) = leapt(7, 12.0, 1.0, Some(four), leap);
+        assert_eq!(played, [12.0, 13.0, 10.0, 50.0, 51.0, 50.0, 51.0]);
+        assert_eq!(looping, Some(there));
+        let leap = Leap { after: 1.0, to: 50.0, looping: None };
+        let (played, _, looping, _) = leapt(4, 12.0, 1.0, Some(four), leap);
+        assert_eq!(played, [12.0, 50.0, 51.0, 52.0]);
+        assert_eq!(looping, None);
+    }
+
+    #[test]
+    fn the_wait_is_counted_from_where_playback_is_when_it_is_heard_of() {
+        let asked = |from: f64| Asked { from, to: 0.0, looping: None, number: 1 };
+        assert_eq!(Leap::waiting(10.0, None, 100.0, &asked(15.0)).after, 5.0);
+        // Asked for from the last frame of a loop, for two frames on, and round
+        // the loop before it was heard of.
+        let four = Some(Span { start: 10.0, end: 14.0 });
+        assert_eq!(Leap::waiting(13.0, four, 100.0, &asked(15.0)).after, 2.0);
+        assert_eq!(Leap::waiting(10.0, four, 100.0, &asked(15.0)).after, 1.0);
+        // The end of the record is as long as anything waits.
+        assert_eq!(Leap::waiting(98.0, None, 100.0, &asked(105.0)).after, 2.0);
     }
 }

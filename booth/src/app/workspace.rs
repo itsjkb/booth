@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Everything under the deck: the collection, the list and the line along the
 //! bottom, and the two widgets the whole of the new layout is made of.
 //!
@@ -16,6 +17,8 @@ use crate::theme::icon;
 pub(super) struct Inks {
     rest: Color32,
     lit: Color32,
+    /// While what it stands for is on.
+    on: Color32,
     /// Behind it while the pointer is on it.
     under: Color32,
     /// Behind it while what it stands for is on.
@@ -25,12 +28,20 @@ pub(super) struct Inks {
 impl Inks {
     /// On the deck, which is dark whatever the scheme is.
     pub(super) fn deck() -> Self {
+        let lit = Color32::from_rgb(0xF4, 0xF4, 0xF3);
         Self {
             rest: Color32::from_white_alpha(178),
-            lit: Color32::from_rgb(0xF4, 0xF4, 0xF3),
+            lit,
+            on: lit,
             under: Color32::from_white_alpha(20),
             held: Color32::from_white_alpha(34),
         }
+    }
+
+    /// The same for a switch, which is lit in a colour while it is on, as a
+    /// button on a player is.
+    pub(super) fn lamp(color: Color32) -> Self {
+        Self { on: color, held: color.gamma_multiply(0.2), ..Self::deck() }
     }
 
     /// On the window, in the scheme's own.
@@ -38,6 +49,7 @@ impl Inks {
         Self {
             rest: theme::soft(),
             lit: theme::text(),
+            on: theme::text(),
             under: theme::hovered(),
             held: theme::chosen(),
         }
@@ -46,7 +58,7 @@ impl Inks {
     /// Filled with one colour, for something that has to be noticed.
     pub(super) fn on(fill: Color32) -> Self {
         let ink = theme::ink_on(fill);
-        Self { rest: ink, lit: ink, under: fill, held: fill }
+        Self { rest: ink, lit: ink, on: ink, under: fill, held: fill }
     }
 }
 
@@ -100,6 +112,11 @@ impl<'a> Quiet<'a> {
         Self::new(Some(icon), Some(label), label)
     }
 
+    /// What it is called where what is on it is short for something.
+    pub(super) fn named(self, name: &'a str) -> Self {
+        Self { name, ..self }
+    }
+
     pub(super) fn on(self, on: bool) -> Self {
         Self { on, ..self }
     }
@@ -119,6 +136,11 @@ impl<'a> Quiet<'a> {
     /// Closer to what is on either side of it.
     pub(super) fn slim(self) -> Self {
         Self { side: 8.0, ..self }
+    }
+
+    /// Closer still, for the row with the least room there is.
+    pub(super) fn tight(self) -> Self {
+        Self { side: 6.0, ..self }
     }
 
     /// Marked as opening a menu.
@@ -197,12 +219,10 @@ impl egui::Widget for Quiet<'_> {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, self.name)
         });
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-        let lit = response.hovered() || self.on || open;
-        let ink = if lit { self.inks.lit } else { self.inks.rest };
-        let under = match (self.on || open, response.hovered()) {
-            (true, _) => Some(self.inks.held),
-            (false, true) => Some(self.inks.under),
-            (false, false) => None,
+        let (ink, under) = match (self.on || open, response.hovered()) {
+            (true, _) => (self.inks.on, Some(self.inks.held)),
+            (false, true) => (self.inks.lit, Some(self.inks.under)),
+            (false, false) => (self.inks.rest, None),
         };
         if let Some(under) = under {
             ui.painter().rect_filled(place, 7.0, under);
@@ -907,6 +927,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn snap_and_quantize_are_beside_the_play_button_wherever_the_deck_is_open() {
+        for (size, lines, word) in [
+            ([900.0, 560.0], false, false),
+            ([1240.0, 780.0], true, false),
+            ([1440.0, 900.0], true, false),
+            ([2400.0, 1300.0], true, true),
+        ] {
+            let mut harness = whole(window("switches", 3), size.into());
+            let [play, snap, quantize] =
+                ["Play", "Snap", "Quantize"].map(|name| button(&harness, name));
+            let whole_track = harness.get_by_label("whole track").rect();
+            assert!(play.right() < snap.left() && snap.right() <= quantize.left(), "in {size:?}");
+            assert!(quantize.right() < whole_track.left(), "in {size:?}");
+            for beside in [snap, quantize] {
+                assert!(beside.bottom() <= play.bottom() + 3.0, "in {size:?}");
+            }
+            // One letter, which is narrower than Snap, until the word fits.
+            assert_eq!(quantize.width() > snap.width(), word, "in {size:?}");
+            // How far apart the lines are is in the menu on the waveform where
+            // there is not room for it.
+            let step = harness.query_by_role_and_label(Role::Button, "Beat").map(|b| b.rect());
+            assert_eq!(step.is_some(), lines, "in {size:?}");
+            assert!(step.is_none_or(|step| step.right() < whole_track.left()), "in {size:?}");
+
+            press(&mut harness, "Snap");
+            press(&mut harness, "Quantize");
+            let config = Config::load(&harness.state().config_path);
+            assert_eq!((config.snap, config.quantize), (false, false), "in {size:?}");
+        }
+    }
+
+    #[test]
+    fn how_far_apart_the_lines_are_is_chosen_from_the_button_that_says_it() {
+        let mut harness = whole(window("step", 3), vec2(1440.0, 900.0));
+        press(&mut harness, "Beat");
+        harness.get_by_label("1/4 beat").click();
+        harness.run_steps(4);
+        assert_eq!(harness.state().config.grid_step, crate::snap::Step::Quarter);
+        button(&harness, "1/4");
     }
 
     #[test]

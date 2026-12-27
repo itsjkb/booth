@@ -47,6 +47,9 @@ pub enum Job {
         /// The genre each track's tempo octave was last put in, for an
         /// analysis that does not hear the genre again.
         octaves: std::collections::HashMap<u32, String>,
+        /// Every beat, from a bar line on, of each track whose grid is kept
+        /// rather than measured, so that what is found is found on that one.
+        grids: std::collections::HashMap<u32, Vec<u32>>,
     },
     /// Hear each track's genre with the model at `model`, and nothing else.
     GuessGenre { tracks: Vec<(u32, PathBuf)>, model: PathBuf },
@@ -1212,13 +1215,16 @@ fn is_float_wav(path: &Path) -> bool {
 /// hides. Drawn here rather than read from the collection's pictures, because
 /// an analysis forgets those so that they are drawn again after it. `kept` is
 /// the genre that put the tempo in its octave last time, which a pass without
-/// the classifier keeps; with one, what it hears now decides.
+/// the classifier keeps; with one, what it hears now decides. `laid` is the
+/// grid the track keeps, or empty for one that is to have what is heard here:
+/// see [`analysis::analyze_on_grid`].
 pub fn analyze_file(
     id: u32,
     path: &Path,
     drums: Option<&Path>,
     genre: Option<&booth_cli::analysis::style::Classifier>,
     kept: Option<booth_cli::analysis::tempo::Genre>,
+    laid: &[u32],
 ) -> anyhow::Result<Analyzed> {
     let audio = as_played(path)?;
     let waveform = booth_cli::export::waveform::analyze(&audio);
@@ -1253,15 +1259,13 @@ pub fn analyze_file(
         Some(styles) => booth_cli::analysis::genre_tempo::heard(styles),
         None => kept.into_iter().collect(),
     };
-    let tagged_genres = booth_cli::analysis::genre_tempo::tagged(&tagged_genre);
-    let analysis = analysis::analyze_with_drums(
-        &audio,
-        None,
-        &waveform.band_detail,
-        drum_bands.as_deref(),
-        &[heard_genres, tagged_genres],
-    );
-    if let Some(octave) = analysis.octave {
+    let genres = [heard_genres, booth_cli::analysis::genre_tempo::tagged(&tagged_genre)];
+    let (bands, drums) = (&waveform.band_detail, drum_bands.as_deref());
+    let analysis = match laid.is_empty() {
+        true => analysis::analyze_with_drums(&audio, None, bands, drums, &genres),
+        false => analysis::analyze_on_grid(&audio, laid, bands, drums, &genres),
+    };
+    if let Some(octave) = analysis.octave.filter(|_| laid.is_empty()) {
         if let Some(heard) = octave.moved_from {
             crate::info!(
                 "#{id}: tempo heard at {heard:.1}, moved to {:.2}: {} is played from {:.0} to \
@@ -1922,8 +1926,8 @@ fn run(job: Job, reporter: &Channel) -> anyhow::Result<()> {
             Ok(())
         }
         Job::Import { paths, recursive } => import(&paths, recursive, reporter),
-        Job::Analyze { tracks, drums, genre, octaves } => {
-            analyze_all(&tracks, &drums, &genre, &octaves, reporter)
+        Job::Analyze { tracks, drums, genre, octaves, grids } => {
+            analyze_all(&tracks, &drums, &genre, &octaves, &grids, reporter)
         }
         Job::GuessGenre { tracks, model } => guess_genres(&tracks, &model, reporter),
         Job::Regrid(tracks, octaves) => regrid_all(&tracks, &octaves, reporter),
@@ -2616,6 +2620,7 @@ fn analyze_all(
     drums: &std::collections::HashMap<u32, PathBuf>,
     genre: &config::Genre,
     octaves: &std::collections::HashMap<u32, String>,
+    grids: &std::collections::HashMap<u32, Vec<u32>>,
     reporter: &Channel,
 ) -> anyhow::Result<()> {
     let drums_of = |id: &u32| drums.get(id).map(PathBuf::as_path);
@@ -2637,6 +2642,7 @@ fn analyze_all(
             drums.get(id).map(PathBuf::as_path),
             classifier.as_ref(),
             kept,
+            grids.get(id).map_or(&[], Vec::as_slice),
         ) {
             Ok(analyzed) => {
                 crate::debug!(
@@ -3338,7 +3344,7 @@ fn regrid_all(
         // hearing what kind of record it is would be thirteen seconds for
         // nothing. The octave the genre gave them last time is kept.
         let kept = octaves.get(id).and_then(|kept| booth_cli::analysis::genre_tempo::called(kept));
-        match analyze_file(*id, path, None, None, kept) {
+        match analyze_file(*id, path, None, None, kept, &[]) {
             Ok(measured) => {
                 crate::debug!(
                     "re-measured #{id}: {:.2} BPM, {} beats",
@@ -3442,7 +3448,7 @@ mod tests {
 
         /// The first beat as each of the three has it, in milliseconds.
         fn first(path: &Path) -> [f64; 3] {
-            let analyzed = analyze_file(1, path, None, None, None).unwrap();
+            let analyzed = analyze_file(1, path, None, None, None, &[]).unwrap();
             let start = analyzed.cues.iter().find(|cue| cue.letter == 0).unwrap().time_ms;
             let of = [path.to_path_buf()];
             let drawn = booth_cli::export::waveform::analyze(&decode_sum(&of, path).unwrap());
@@ -3599,7 +3605,7 @@ mod tests {
         assert_eq!(track.genre_confidence, 0.0, "a tag is not a measurement");
 
         // And alongside an analysis, so the fold need not open the file again.
-        let analyzed = analyze_file(3, &path, None, None, None).unwrap();
+        let analyzed = analyze_file(3, &path, None, None, None, &[]).unwrap();
         assert_eq!(analyzed.tagged_genre, "Tech House");
         assert!(analyzed.genre.is_empty(), "nothing was heard without a model");
 
@@ -3640,7 +3646,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let analyzed = analyze_file(3, &path, None, None, None).unwrap();
+        let analyzed = analyze_file(3, &path, None, None, None, &[]).unwrap();
         assert!((analyzed.bpm - 87.0).abs() < 1.0, "found {:.2}", analyzed.bpm);
         assert_eq!(analyzed.tempo_octave, "hip-hop");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3652,11 +3658,11 @@ mod tests {
         let path = dir.join("clicks.flac");
         clicks_at_174(&path);
 
-        let unheard = analyze_file(3, &path, None, None, None).unwrap();
+        let unheard = analyze_file(3, &path, None, None, None, &[]).unwrap();
         assert!((unheard.bpm - 174.0).abs() < 1.0, "found {:.2}", unheard.bpm);
         assert!(unheard.tempo_octave.is_empty());
         let hip_hop = booth_cli::analysis::genre_tempo::called("hip-hop");
-        let kept = analyze_file(3, &path, None, None, hip_hop).unwrap();
+        let kept = analyze_file(3, &path, None, None, hip_hop, &[]).unwrap();
         assert!((kept.bpm - 87.0).abs() < 1.0, "found {:.2}", kept.bpm);
         assert_eq!(kept.tempo_octave, "hip-hop", "and it is kept for the next time");
 
@@ -3715,7 +3721,7 @@ mod tests {
         let path = dir.join("track.wav");
         write_beats(&path, 128.0, 8);
 
-        let analyzed = analyze_file(3, &path, None, None, None).unwrap();
+        let analyzed = analyze_file(3, &path, None, None, None, &[]).unwrap();
         assert_eq!(analyzed.id, 3);
         assert!(analyzed.has_grid);
         assert!((analyzed.bpm - 128.0).abs() < 1.0, "{} BPM", analyzed.bpm);
@@ -3740,13 +3746,34 @@ mod tests {
     }
 
     #[test]
+    fn a_track_analysed_on_a_grid_it_keeps_has_its_cues_and_sections_on_that_one() {
+        // Half a beat from where the kicks are, which no analysis would find.
+        let dir = scratch("kept-grid");
+        let path = dir.join("track.wav");
+        write_beats(&path, 120.0, 16);
+        let laid: Vec<u32> = (0..64).map(|beat| 750 + beat * 500).collect();
+
+        let analyzed = analyze_file(1, &path, None, None, None, &laid).unwrap();
+        assert!((analyzed.bpm - 120.0).abs() < 0.05, "{} BPM", analyzed.bpm);
+        assert!(!analyzed.cues.is_empty());
+        for cue in analyzed.cues.iter().filter(|cue| cue.label != "End") {
+            assert!(laid.contains(&cue.time_ms), "off the grid that is kept: {cue:?}");
+        }
+        for phrase in analyzed.phrases.iter().skip(1) {
+            let bar = laid.iter().step_by(4).any(|line| *line == phrase.start_ms);
+            assert!(bar, "off its bar lines: {phrase:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     #[cfg(debug_assertions)]
     fn a_debug_build_explains_the_analysis_in_a_log_beside_the_track() {
         let dir = scratch("explained");
         let path = dir.join("track.wav");
         write_beats(&path, 128.0, 16);
 
-        analyze_file(1, &path, None, None, None).unwrap();
+        analyze_file(1, &path, None, None, None, &[]).unwrap();
         let log = std::fs::read_to_string(dir.join("track.wav.log"))
             .expect("no analysis log beside the track");
         assert!(log.starts_with("Analysis of track.wav\n"), "{log}");
@@ -3786,7 +3813,7 @@ mod tests {
         let path = dir.join("track.wav");
         write_beats(&path, 128.0, 16);
 
-        let analyzed = analyze_file(1, &path, None, None, None).unwrap();
+        let analyzed = analyze_file(1, &path, None, None, None, &[]).unwrap();
         for phrase in &analyzed.phrases {
             assert!(phrase.end_ms >= phrase.start_ms, "{phrase:?}");
             assert!(
@@ -3805,9 +3832,9 @@ mod tests {
         let drums = dir.join("track (drums).mp3");
         std::fs::write(&drums, b"not really an mp3").unwrap();
 
-        let with =
-            analyze_file(1, &path, Some(&drums), None, None).expect("the stem failed the track");
-        let without = analyze_file(1, &path, None, None, None).unwrap();
+        let with = analyze_file(1, &path, Some(&drums), None, None, &[])
+            .expect("the stem failed the track");
+        let without = analyze_file(1, &path, None, None, None, &[]).unwrap();
         assert_eq!(with.cues, without.cues);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3823,7 +3850,7 @@ mod tests {
         let audio = Audio::new(rate as u32, vec![samples.clone(), samples]).unwrap();
         write_file(&path, &audio, Codec::Wav, &EncodeOptions::default()).unwrap();
 
-        let analyzed = analyze_file(1, &path, None, None, None).unwrap();
+        let analyzed = analyze_file(1, &path, None, None, None, &[]).unwrap();
         assert!(!analyzed.has_grid);
         assert_eq!(analyzed.beats, 0);
 
@@ -4014,6 +4041,7 @@ mod tests {
                 drums: Default::default(),
                 genre: config::Genre { enabled: false, ..no_genre_model() },
                 octaves: Default::default(),
+                grids: Default::default(),
             },
             Arc::new(|| {}),
         );
@@ -4407,6 +4435,7 @@ mod tests {
             drums: [(1, PathBuf::from("/music/a-drums.wav"))].into(),
             genre: Default::default(),
             octaves: Default::default(),
+            grids: Default::default(),
         };
         let render = separation("/music/a.flac").claims();
         assert!(render.clash(&analysis.claims()));
@@ -4507,6 +4536,7 @@ mod tests {
                 drums: Default::default(),
                 genre: no_genre_model(),
                 octaves: Default::default(),
+                grids: Default::default(),
             },
             Arc::new(|| {}),
         );
@@ -4567,7 +4597,8 @@ mod tests {
         let (reporter, rx) = listening();
         let tracks = [(1, a.clone()), (2, b.clone())];
         let stems = [(1, drums.clone())].into();
-        analyze_all(&tracks, &stems, &no_genre_model(), &Default::default(), &reporter).unwrap();
+        let (octaves, grids) = Default::default();
+        analyze_all(&tracks, &stems, &no_genre_model(), &octaves, &grids, &reporter).unwrap();
         drop(reporter);
 
         let mut heard = Vec::new();
@@ -4883,6 +4914,7 @@ mod tests {
                 drums: Default::default(),
                 genre: no_genre_model(),
                 octaves: Default::default(),
+                grids: Default::default(),
             },
             Arc::new(|| {}),
         );

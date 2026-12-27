@@ -404,11 +404,11 @@ device's is resampled on the way out.
 
 **Cues.** Click the waveform to put the playhead somewhere, then press an empty
 cue button to place a cue there. A full button jumps the playhead to it;
-shift-click clears it; dragging its line on the waveform moves it. Everything is
-snapped on the way in — hot cues to the beat, the memory cue to the bar, because
-starting a track mid-bar is a different mistake from starting it four
-milliseconds early. A track with no grid can still be marked up: the cue is what
-you are sure of.
+shift-click clears it; dragging its line on the waveform moves it. With Snap on
+it goes to the grid on the way in — a hot cue to the beat, the memory cue to the
+bar, because starting a track mid-bar is a different mistake from starting it
+four milliseconds early. A track with no grid can still be marked up: the cue is
+what you are sure of.
 
 **A hot cue can be a loop**, and its button reads `G↻`. Pressing it plays the
 loop over and over, as a CDJ does, until **L** or the **↻** on the transport
@@ -417,9 +417,9 @@ it too. Right-click a hot cue to make it a loop of 1, 2, 4 or 8 bars, counted on
 the grid, or to take the loop off. It goes on the drive as a loop.
 
 **4 and 8, on the transport, start a loop of that many beats** at the beat
-nearest the deck. In a loop, 4 halves it and 8 doubles it, whichever button
-started it. The loop that is running is shaded on the waveform. Starting one
-needs a grid; halving and doubling do not.
+nearest the deck, or right where it is with Snap off. In a loop, 4 halves it and
+8 doubles it, whichever button started it. The loop that is running is shaded on
+the waveform. Starting one needs a grid; halving and doubling do not.
 
 **A hot cue set while a loop is running saves the loop**, from the loop's start
 rather than the playhead. While a hot loop plays, 4 and 8 change the length
@@ -455,8 +455,8 @@ than quoting a rule nothing measured.
 **The phrase strip is editable.** A detector working from onset strength gets a
 good many boundaries right and some plainly wrong, and a wrong one is worth
 less than none — it is a lie about where the drop is, on the strip a player
-draws. So **drag a boundary** to move it, snapped to the bar like the memory
-cue: a section that starts three beats into a bar is a section in the wrong
+draws. So **drag a boundary** to move it, and it goes to a bar line whatever Snap
+says: a section that starts three beats into a bar is a section in the wrong
 place however carefully it was dragged. The cues marking that section go with
 it, the hot cue called `drop` and the memory cue called `Drop 1 · 32 bars`,
 whose bar count is said again for its new length and for the section before;
@@ -489,6 +489,50 @@ width there is nowhere to scroll to, so nothing moves.
 Cue times, names and the track's names all go through the drive delta, so an
 edit shows as *changed* on the next sync — except a cue's name, which the player
 never sees.
+
+### Snap and Quantize
+
+Two switches beside the play button, in amber while they are on. Both are on to
+start with, and right-clicking the waveform has them too.
+
+**Snap is where things land.** A press on the waveform, a cue and a loop go to
+the nearest line of the grid, and a memory cue to the nearest bar line. An amber
+line under the pointer shows which one before the press. Dragging the record is
+free, and with the track stopped the playhead goes to its line when it is let go.
+Hold **⌘** for the other way round: free for the one cue that belongs on a
+pickup, or on the grid for one press with Snap off. **S** switches it.
+
+**Quantize is when jumps happen.** While a track plays, pressing a cue, a hot
+loop or the waveform waits for the next beat, as a CDJ does with QUANTIZE lit, so
+the jump is in time. Until then the pad has an outline and a faint playhead
+stands where it is going. A cue a little before its beat, on a pickup, is jumped
+to as much before the next one. A press that is only just late, by up to 45
+milliseconds, is not made to wait for another whole beat: it goes at once, and as
+far past the cue as it was late, which is in time too. With the track stopped
+nothing waits. **Q** switches it.
+
+**How far apart the lines are** is the button after those, for both of them: a
+bar, a beat, or a half, a quarter or an eighth of one. Zoom in on the deck and the
+lines between the beats are drawn too. Quantize is only its **Q** where there is
+no room for the word, as on most laptops, and in the smallest windows this third
+button is left out; how far apart the lines are is still in the menu on the
+waveform.
+
+While **Grid** is open a press on the waveform goes exactly where it is put and
+nothing waits, because the grid is then the thing that is wrong. Neither switch
+changes what a player does with a stick: that is QUANTIZE in
+[Player settings](#player-settings).
+
+**Quantize cues puts the cues a track already has on its grid.** It is under
+**Prepare**, for everything that is selected or showing, and on a right-click on
+the waveform for one track. **To the beat** moves each cue to the beat it is
+nearest. **To the bar** moves it to the nearest bar line, and the sections Booth
+found with it; a cue for something sung goes to its beat, because a singer starts
+where a singer starts, and sections rekordbox found stay where a player shows
+them. A cue about half way between two lines could be meant for either, so it
+stays, and the count of those is said. A loop keeps its length, and End stays
+where the sound stops. **Undo** is over the list for three minutes, and each
+track's cues from before stay in **Restore grid, cues or phrases…** after that.
 
 ## Identifying tracks
 
@@ -992,6 +1036,23 @@ alone put the bar right on six and this puts it right on all eleven. On a
 record where neither the backbeat nor the harmony says much it is still a
 guess, and the analysis log says so; the fix controls below are for those.
 
+**Sections start on it.** They were counted in bars from the first beat heard,
+whichever beat of its bar that was, so on a record that opens on the four every
+section came out a beat off, and the cues on it with it. They are counted from
+the first bar line now. On 64 tracks whose grid and phrases rekordbox had found,
+56 per cent of the sections started on one of rekordbox's bar lines, and 73 per
+cent do now; most of the rest are tracks where the two disagree about the one.
+
+**A first beat could be rounded away.** A track that opens on a kick has that
+kick a few milliseconds to one side or the other of the line fitted through all
+of them. On one side of it the grid began on the second kick: on 16 of those 64.
+It is kept now where anything at all is heard there.
+
+**A track that keeps rekordbox's grid is analysed on that grid.** Its own grid
+used to be found all the same, and thrown away after the sections and cues had
+been put on it. On the grid the track keeps, 99 per cent of the sections are on
+its bar lines, and 64 per cent start where one of rekordbox's phrases does.
+
 ### Correcting a grid by hand
 
 A tracker is right about most records and wrong about a few, and the few are
@@ -1020,8 +1081,9 @@ guessing at the middle of the track.
 
 **The cues are not moved.** A grid correction is a statement about the bar
 lines, not about the moments: a fix for a tempo that quietly threw away the cue
-set would be a fix nobody could afford to press. Re-cue from the words or the
-arrangement afterwards if the moments moved too.
+set would be a fix nobody could afford to press. **Quantize cues**, on a
+right-click on the waveform, takes them to the new lines afterwards, and re-cueing
+from the words or the arrangement finds them again if the moments moved too.
 
 ### Where time is counted from
 

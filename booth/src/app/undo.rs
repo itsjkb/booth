@@ -1,3 +1,4 @@
+// Modified by itsjkb on 27 December 2026. Changed from jwilkins/booth; see the git history.
 //! Taking back a removal.
 //!
 //! Removing a track leaves the file alone, but what the collection knew about
@@ -197,26 +198,55 @@ impl App {
 
     /// The offer, over the list, while it stands.
     pub(super) fn undo_line(&mut self, ui: &mut Ui) {
-        let Some(removed) = &self.removed else { return };
-        let left = removed.until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            self.removed = None;
-            return;
+        if let Some(removed) = &self.removed {
+            let help = "Puts it back as it was, cues, tags and playlists included.";
+            match offer(ui, &removed.said, removed.until, help) {
+                Offer::Taken => self.undo_removal(),
+                Offer::Gone => self.removed = None,
+                Offer::Stands => {}
+            }
         }
-        // Nothing else need be moving for the line to go when its time is up.
-        ui.ctx().request_repaint_after(left);
-        let mut undo = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&removed.said).color(theme::text()));
-            undo = ui
-                .add(egui::Button::new(RichText::new("Undo").strong()))
-                .on_hover_text("Puts it back as it was, cues, tags and playlists included.")
-                .clicked();
-        });
-        ui.add_space(2.0);
-        if undo {
-            self.undo_removal();
+        if let Some(quantized) = &self.quantized {
+            let help = format!(
+                "Puts every cue and section that moved back where it was. After this line has \
+                 gone, each track's earlier ones are under {}",
+                crate::rows::RESTORE
+            );
+            match offer(ui, &quantized.said, quantized.until, &help) {
+                Offer::Taken => self.unquantize(),
+                Offer::Gone => self.quantized = None,
+                Offer::Stands => {}
+            }
         }
+    }
+}
+
+/// What has become of an offer to take something back.
+enum Offer {
+    Stands,
+    Taken,
+    Gone,
+}
+
+/// What was done, and a button to undo it, until its time is up.
+fn offer(ui: &mut Ui, said: &str, until: Instant, help: &str) -> Offer {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Offer::Gone;
+    }
+    // Nothing else need be moving for the line to go when its time is up.
+    ui.ctx().request_repaint_after(left);
+    let mut undo = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(said).color(theme::text()));
+        undo =
+            ui.add(egui::Button::new(RichText::new("Undo").strong())).on_hover_text(help).clicked();
+    });
+    ui.add_space(2.0);
+    if undo {
+        Offer::Taken
+    } else {
+        Offer::Stands
     }
 }
 

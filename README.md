@@ -57,6 +57,10 @@ with a free key.
   on the next record. E and F are what a set needs next, and G and H are two-bar loops on the last
   two phrases. The rules can be changed in Settings, or written there in plain English, and a cue
   you set yourself stays when the track is cued again.
+- **Works on the grid.** With Snap on, what you put down goes to the nearest line, from a bar
+  down to an eighth of a beat. With Quantize on, a hot cue waits for the beat while a track
+  plays, as it does on a CDJ. **Quantize cues** puts the cues a track already has on its grid,
+  with an undo.
 - **Keeps what a track had before.** Each time a track's grid, hot cues, memory cues or phrases
   change, the way they were is kept, and any of the four can be put back from **Restore grid, cues
   or phrases…**.
