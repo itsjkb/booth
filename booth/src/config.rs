@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! What the user has decided, as opposed to what the collection contains.
 //!
 //! Kept apart from the collection because it is a different kind of thing: the
@@ -552,6 +554,18 @@ pub struct Config {
     /// on is exactly the sort of thing that is annoying to set twice.
     #[serde(default)]
     pub popped: Vec<crate::app::Pane>,
+    /// Whether the window is laid out the way it was before the deck went
+    /// across the top: list in the middle, waveform under it, inspector always
+    /// at the side.
+    pub classic_layout: bool,
+    /// Whether the track's details are open beside the list. The classic
+    /// layout always has them and does not ask.
+    pub show_inspector: bool,
+    /// Whether the deck is down to one line.
+    pub slim_deck: bool,
+    /// How the deck's waveform is coloured. Apart from `paint`, which is the
+    /// classic panel's, because the deck has a way of its own and opens on it.
+    pub deck_paint: crate::wave::Paint,
     /// How the waveform is coloured.
     pub paint: crate::wave::Paint,
     /// Whether a track's length reads as bars or as beats.
@@ -1034,11 +1048,18 @@ pub struct Panels {
     pub collection: f32,
     pub inspector: f32,
     pub dock: f32,
+    /// The collection beside the list, under the deck, once somebody has
+    /// dragged it. Nothing until then: it is as wide as the sleeve above it,
+    /// which is a different width in a different window.
+    pub sidebar: Option<f32>,
+    /// The track's details beside the list. Wider than the classic inspector,
+    /// because they include what that layout keeps under the waveform.
+    pub details: f32,
 }
 
 impl Default for Panels {
     fn default() -> Self {
-        Self { collection: 178.0, inspector: 210.0, dock: 44.0 }
+        Self { collection: 178.0, inspector: 210.0, dock: 44.0, sidebar: None, details: 300.0 }
     }
 }
 
@@ -1136,6 +1157,10 @@ impl Default for Config {
             columns: crate::rows::Layout::default(),
             popped: Vec::new(),
             panels: Panels::default(),
+            classic_layout: false,
+            show_inspector: false,
+            slim_deck: false,
+            deck_paint: crate::wave::Paint::Layers,
             paint: crate::wave::Paint::default(),
             length: Length::default(),
             counting: Counting::default(),

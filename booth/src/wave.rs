@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The waveform under the browser.
 //!
 //! It paints the same three-band picture the player will draw, from the same
@@ -11,6 +13,8 @@ use booth_cli::export::waveform::loudness;
 
 use crate::library::{CueMark, Phrase, PhraseEdit, BEATS_PER_BAR};
 use crate::theme;
+
+pub mod rolling;
 
 /// How tall the waveform draws, in points.
 pub const HEIGHT: f32 = 132.0;
@@ -52,13 +56,21 @@ pub enum Paint {
     /// One shape, its hue mixed from which stem is loudest. Needs a rendered
     /// kit; falls back to frequency without one.
     Stems,
+    /// Three bands one over another, each to a scale of its own so that all
+    /// three show. The deck's own: see [`rolling::layered`].
+    Layers,
 }
 
 impl Paint {
+    /// What the classic panel offers.
     pub const ALL: [Paint; 3] = [Paint::Bands, Paint::Frequency, Paint::Stems];
+    /// What the deck does. Not the plain bands, which are its layers drawn to
+    /// one scale: the same picture with less of it showing.
+    pub const DECK: [Paint; 3] = [Paint::Layers, Paint::Frequency, Paint::Stems];
 
     pub fn label(self) -> &'static str {
         match self {
+            Paint::Layers => "Layers",
             Paint::Bands => "3-band",
             Paint::Frequency => "Colour",
             Paint::Stems => "Stems",
@@ -67,6 +79,7 @@ impl Paint {
 
     pub fn blurb(self) -> &'static str {
         match self {
+            Paint::Layers => "Lows, mids and highs one over another, blue to white",
             Paint::Bands => "Low, mid and high stacked — easiest for finding the kick",
             Paint::Frequency => "Hue from the frequency mix — what the player draws",
             Paint::Stems => "Hue from which stem is loudest — needs stems",
@@ -602,6 +615,11 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>) -> Shown {
                     bar(band * reach, color);
                 }
             }
+            Paint::Layers => {
+                for (band, color) in rolling::layered(peaks) {
+                    bar(band * reach, color);
+                }
+            }
             // One bar, coloured by the mix. As tall as the same weighted
             // blend of the bands the drive is written from, so the picture on
             // screen and the picture on the player are the same picture — and
@@ -625,7 +643,7 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>) -> Shown {
 
     beat_ticks(&painter, rect, wave);
     beat_marks(&painter, rect, wave);
-    let held = dragged_cue(ui, &response, rect, wave);
+    let held = dragged_cue(ui, &response, |at| cue_under(at, rect, wave));
     running_loop(&painter, rect, wave);
     cue_flags(&painter, rect, wave, held);
 
@@ -798,11 +816,13 @@ fn cue_x(rect: Rect, wave: &Waveform<'_>, time_ms: u32) -> f32 {
 ///
 /// Which cue is under the pointer is decided once, when the drag starts:
 /// re-deciding every frame would let a fast drag hand over to a cue it passed.
+///
+/// What is under the pointer is the caller's to say, because the deck's
+/// waveform gives a cue a flag wide enough to be taken hold of by as well.
 fn dragged_cue(
     ui: &Ui,
     response: &egui::Response,
-    rect: Rect,
-    wave: &Waveform<'_>,
+    under: impl Fn(egui::Pos2) -> Option<usize>,
 ) -> Option<usize> {
     let id = response.id.with("dragging-cue");
     if response.drag_started() {
@@ -813,7 +833,7 @@ fn dragged_cue(
             .ctx()
             .input(|input| input.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos());
-        let under = from.and_then(|at| cue_under(at, rect, wave));
+        let under = from.and_then(under);
         ui.ctx().memory_mut(|memory| memory.data.insert_temp(id, under));
     }
     if response.drag_stopped() {
@@ -1315,33 +1335,18 @@ pub fn phrase_strip(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, STRIP_HEIGHT), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    let mut strip = Strip::default();
-    // The help for whichever block the pointer is over, filled in while they
-    // are drawn and shown once they all have been.
-    let mut about: Option<String> = None;
     if phrases.is_empty() || duration_secs <= 0.0 {
-        return strip;
+        return Strip::default();
     }
     // Measured once for the whole strip rather than per block, because the
     // stretch has to be decided across the record: worked out per section, a
     // break and a drop would each fill their own block and the strip would say
     // they were the same loudness.
     let (levels, stretched) = silhouette(bands, rect.width().max(0.0) as usize, zoom);
-
-    let total_ms = duration_secs * 1000.0;
-    // The same two mappings the waveform uses, so a boundary is drawn, grabbed
-    // and dropped at the moment it belongs to whatever the view is.
-    let across = |ms: u32| {
-        let fraction = (ms as f64 / total_ms).clamp(0.0, 1.0);
-        rect.left() + rect.width() * zoom.across(fraction)
-    };
-    let time_at = |x: f32| {
-        let across = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        (zoom.into_track(across) * total_ms) as u32
-    };
+    let sections = Sections { rect, zoom, phrases, beat_ms, total_ms: duration_secs * 1000.0 };
 
     for phrase in phrases {
-        let (from, to) = (across(phrase.start_ms), across(phrase.end_ms));
+        let (from, to) = (sections.across(phrase.start_ms), sections.across(phrase.end_ms));
         // Outside the view: nothing to draw and no name to place.
         if to < rect.left() || from > rect.right() {
             continue;
@@ -1391,18 +1396,6 @@ pub fn phrase_strip(
             }
         }
 
-        // What this section is and why it came out that way. Only the one the
-        // pointer is over: a strip that explained all five at once would be a
-        // paragraph nobody reads, and the question somebody actually has is
-        // "why is that bit a break".
-        //
-        // Hung off the strip's own response rather than a widget per block,
-        // because the blocks are painted — the strip is one control that can be
-        // dragged, and adding a widget per section would take the drag away.
-        if response.hover_pos().is_some_and(|at| block.contains(at)) {
-            about = Some(phrase_help(phrase, beat_ms));
-        }
-
         // Zoomed far enough in, the section you are inside starts off the left
         // of the panel. Its name goes against that edge rather than off it, so
         // the strip still says where you are.
@@ -1434,131 +1427,197 @@ pub fn phrase_strip(
         }
     }
 
-    // Painted rather than built out of widgets, so this is the only thing that
-    // says the strip is there and that it can be worked — and it is what lets a
-    // test find it and drag one of its boundaries.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "phrases"));
-    // Not while a boundary is being dragged: the help would sit over the very
-    // thing being lined up.
-    let response = match about.filter(|_| !response.dragged()) {
-        Some(about) => response.on_hover_text(about),
-        // Still says what the strip is for when the pointer is between blocks
-        // or past the end of the record.
-        None => response.on_hover_text(match stretched {
-            false => "The arrangement, section by section, over the shape of the music. Drag a \
-                      boundary to move it, or the strip itself to pan. Rest on a section to \
-                      read why it is called what it is."
-                .to_string(),
+    sections.worked(
+        ui,
+        response,
+        match stretched {
+            false => {
+                "The arrangement, section by section, over the shape of the music. Drag a \
+                 boundary to move it, or the strip itself to pan. Rest on a section to \
+                 read why it is called what it is."
+            }
             // Said rather than left to be noticed. A stretched picture is not
             // the same picture as the waveform above it, and somebody
             // comparing the two deserves to know which one they are reading.
-            true => "The arrangement, section by section, over the shape of the music — \
-                     stretched, because this master runs at nearly one level from end to end \
-                     and drawn honestly it would be a rectangle. Heights here are relative to \
-                     each other, not to full scale."
-                .to_string(),
-        }),
-    };
+            true => {
+                "The arrangement, section by section, over the shape of the music — \
+                 stretched, because this master runs at nearly one level from end to end \
+                 and drawn honestly it would be a rectangle. Heights here are relative to \
+                 each other, not to full scale."
+            }
+        },
+    )
+}
 
-    // Which section the pointer is over, and which boundary — if any — it is
-    // near enough to take hold of. The first section has no boundary before it:
-    // that edge is the start of the track.
-    let under = |x: f32| {
-        let ms = time_at(x);
-        phrases.iter().position(|phrase| ms >= phrase.start_ms && ms < phrase.end_ms)
-    };
-    let boundary_near = |x: f32| {
-        (1..phrases.len())
-            .map(|at| (at, (across(phrases[at].start_ms) - x).abs()))
+/// The sections of one track, as laid out along a strip.
+///
+/// Apart from how they are painted, because the window draws them two ways:
+/// thirty-six points tall with the music's shape in them, and as a line of
+/// names under the deck's overview. What can be done to one is the same in
+/// both, and two copies of it would come to differ.
+struct Sections<'a> {
+    rect: Rect,
+    zoom: Zoom,
+    phrases: &'a [Phrase],
+    beat_ms: &'a [u32],
+    total_ms: f64,
+}
+
+impl Sections<'_> {
+    /// Where a moment falls along the strip.
+    ///
+    /// The same mapping the waveform uses, so a boundary is drawn, grabbed and
+    /// dropped at the moment it belongs to whatever the view is.
+    fn across(&self, ms: u32) -> f32 {
+        let fraction = (ms as f64 / self.total_ms).clamp(0.0, 1.0);
+        self.rect.left() + self.rect.width() * self.zoom.across(fraction)
+    }
+
+    /// The reverse: the moment a place along the strip is.
+    fn time_at(&self, x: f32) -> u32 {
+        let across = ((x - self.rect.left()) / self.rect.width()).clamp(0.0, 1.0);
+        (self.zoom.into_track(across) * self.total_ms) as u32
+    }
+
+    /// Which section the pointer is over.
+    fn under(&self, x: f32) -> Option<usize> {
+        let ms = self.time_at(x);
+        self.phrases.iter().position(|phrase| ms >= phrase.start_ms && ms < phrase.end_ms)
+    }
+
+    /// Which boundary the pointer is near enough to take hold of, if any. The
+    /// first section has no boundary before it: that edge is the start of the
+    /// track.
+    fn boundary_near(&self, x: f32) -> Option<usize> {
+        (1..self.phrases.len())
+            .map(|at| (at, (self.across(self.phrases[at].start_ms) - x).abs()))
             .filter(|(_, gap)| *gap <= GRAB)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(at, _)| at)
-    };
-
-    let held = dragged_boundary(ui, &response, boundary_near);
-    if let Some(at) = held {
-        strip.edit = Some(PhraseEdit::Move { at, time_ms: time_at(pointer_x(&response, rect)) });
     }
 
-    // Lit while the pointer is on it or dragging it, because a line one pixel
-    // wide that does something is a line that has to say so first.
-    let lit = held.or_else(|| response.hover_pos().and_then(|at| boundary_near(at.x)));
-    if let Some(at) = lit {
-        let x = match held == Some(at) {
-            true => pointer_x(&response, rect),
-            false => across(phrases[at].start_ms),
+    /// Everything the strip does once it has been painted: says what a section
+    /// is, moves a boundary, names, splits and joins, and pans the view.
+    /// `about` is what resting on it between sections says.
+    fn worked(self, ui: &mut Ui, response: egui::Response, about: &str) -> Strip {
+        let Self { rect, zoom, phrases, .. } = self;
+        let painter = ui.painter_at(rect);
+        let mut strip = Strip::default();
+
+        // Painted rather than built out of widgets, so this is the only thing that
+        // says the strip is there and that it can be worked — and it is what lets a
+        // test find it and drag one of its boundaries.
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "phrases"));
+
+        // What this section is and why it came out that way. Only the one the
+        // pointer is over: a strip that explained all five at once would be a
+        // paragraph nobody reads, and the question somebody actually has is
+        // "why is that bit a break".
+        //
+        // Hung off the strip's own response rather than a widget per block,
+        // because the blocks are painted — the strip is one control that can be
+        // dragged, and adding a widget per section would take the drag away.
+        let on = response.hover_pos().and_then(|at| self.under(at.x));
+        // Not while a boundary is being dragged: the help would sit over the very
+        // thing being lined up.
+        let response = match on.filter(|_| !response.dragged()) {
+            Some(at) => response.on_hover_text(phrase_help(&phrases[at], self.beat_ms)),
+            // Still says what the strip is for when the pointer is past the end
+            // of the record.
+            None => response.on_hover_text(about),
         };
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            Stroke::new(1.0_f32, theme::text()),
-        );
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
 
-    // The block a right-click was on, remembered: once the menu is open the
-    // pointer is over the menu and no longer over anything on the strip.
-    let menu_id = response.id.with("phrase-menu");
-    if response.secondary_clicked() {
-        let on = response.interact_pointer_pos().and_then(|at| under(at.x));
-        let ms = response.interact_pointer_pos().map(|at| time_at(at.x));
-        ui.ctx().memory_mut(|memory| memory.data.insert_temp(menu_id, (on, ms)));
-    }
-    let (on, at_ms) = ui
-        .ctx()
-        .memory(|memory| memory.data.get_temp::<(Option<usize>, Option<u32>)>(menu_id))
-        .unwrap_or((None, None));
-    response.context_menu(|ui| {
-        let (Some(at), Some(time_ms)) = (on, at_ms) else {
-            ui.label(egui::RichText::new("no section here").color(theme::dim()));
-            return;
-        };
-        ui.set_min_width(160.0);
-        for kind in Phrase::KINDS {
-            let picked = phrases[at].kind == kind;
-            let label = egui::RichText::new(theme::label_text(kind))
-                .color(theme::phrase_color(kind))
-                .size(theme::LABEL);
-            if ui.radio(picked, label).clicked() {
-                strip.edit = Some(PhraseEdit::Name { at, kind: kind.to_string() });
+        let held = dragged_boundary(ui, &response, |x| self.boundary_near(x));
+        if let Some(at) = held {
+            strip.edit =
+                Some(PhraseEdit::Move { at, time_ms: self.time_at(pointer_x(&response, rect)) });
+        }
+
+        // Lit while the pointer is on it or dragging it, because a line one pixel
+        // wide that does something is a line that has to say so first.
+        let lit = held.or_else(|| response.hover_pos().and_then(|at| self.boundary_near(at.x)));
+        if let Some(at) = lit {
+            let x = match held == Some(at) {
+                true => pointer_x(&response, rect),
+                false => self.across(phrases[at].start_ms),
+            };
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                Stroke::new(1.0_f32, theme::text()),
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+
+        // The block a right-click was on, remembered: once the menu is open the
+        // pointer is over the menu and no longer over anything on the strip.
+        let menu_id = response.id.with("phrase-menu");
+        if response.secondary_clicked() {
+            let on = response.interact_pointer_pos().and_then(|at| self.under(at.x));
+            let ms = response.interact_pointer_pos().map(|at| self.time_at(at.x));
+            ui.ctx().memory_mut(|memory| memory.data.insert_temp(menu_id, (on, ms)));
+        }
+        let (on, at_ms) = ui
+            .ctx()
+            .memory(|memory| memory.data.get_temp::<(Option<usize>, Option<u32>)>(menu_id))
+            .unwrap_or((None, None));
+        response.context_menu(|ui| {
+            let (Some(at), Some(time_ms)) = (on, at_ms) else {
+                ui.label(egui::RichText::new("no section here").color(theme::dim()));
+                return;
+            };
+            ui.set_min_width(160.0);
+            for kind in Phrase::KINDS {
+                let picked = phrases[at].kind == kind;
+                let label = egui::RichText::new(theme::label_text(kind))
+                    .color(theme::phrase_color(kind))
+                    .size(theme::LABEL);
+                if ui.radio(picked, label).clicked() {
+                    strip.edit = Some(PhraseEdit::Name { at, kind: kind.to_string() });
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui
+                .button("Split here")
+                .on_hover_text("Put a boundary where the pointer is")
+                .clicked()
+            {
+                strip.edit = Some(PhraseEdit::Split { at, time_ms });
                 ui.close();
             }
-        }
-        ui.separator();
-        if ui.button("Split here").on_hover_text("Put a boundary where the pointer is").clicked() {
-            strip.edit = Some(PhraseEdit::Split { at, time_ms });
-            ui.close();
-        }
-        // Nothing before the first section to fold it into, and the button
-        // saying so is better than one that quietly does nothing.
-        if ui
-            .add_enabled(at > 0, egui::Button::new("Join to the one before"))
-            .on_disabled_hover_text("This is the first section")
-            .on_hover_text("Take away the boundary at its left edge")
-            .clicked()
-        {
-            strip.edit = Some(PhraseEdit::Merge { at });
-            ui.close();
-        }
-    });
+            // Nothing before the first section to fold it into, and the button
+            // saying so is better than one that quietly does nothing.
+            if ui
+                .add_enabled(at > 0, egui::Button::new("Join to the one before"))
+                .on_disabled_hover_text("This is the first section")
+                .on_hover_text("Take away the boundary at its left edge")
+                .clicked()
+            {
+                strip.edit = Some(PhraseEdit::Merge { at });
+                ui.close();
+            }
+        });
 
-    // Nothing left to do at full width — there is nowhere to move to — and
-    // nothing while a boundary is being dragged, or the section would be moved
-    // and the view moved out from under it at once.
-    if zoom.is_fit() || held.is_some() {
-        return strip;
-    }
+        // Nothing left to do at full width — there is nowhere to move to — and
+        // nothing while a boundary is being dragged, or the section would be moved
+        // and the view moved out from under it at once.
+        if zoom.is_fit() || held.is_some() {
+            return strip;
+        }
 
-    if response.hovered() && lit.is_none() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        if response.hovered() && lit.is_none() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        // Away from a boundary, a drag moves the view with the pointer: what is
+        // under your finger stays under it, which is the only behaviour a strip
+        // that draws a window can have without arguing with the picture above it.
+        let moved = response.drag_delta().x;
+        if response.dragged() && moved != 0.0 {
+            strip.zoom = Some(zoom.panned(-moved / rect.width().max(1.0)));
+        }
+        strip
     }
-    // Away from a boundary, a drag moves the view with the pointer: what is
-    // under your finger stays under it, which is the only behaviour a strip
-    // that draws a window can have without arguing with the picture above it.
-    let moved = response.drag_delta().x;
-    if response.dragged() && moved != 0.0 {
-        strip.zoom = Some(zoom.panned(-moved / rect.width().max(1.0)));
-    }
-    strip
 }
 
 /// Where the pointer is, clamped to the strip.

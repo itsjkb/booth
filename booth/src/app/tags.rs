@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Every tag in the selected file, in the inspector, and editing them.
 //!
 //! The four fields at the top of the inspector are the collection's: what a
@@ -204,7 +206,8 @@ impl App {
                             true => egui::TextEdit::multiline(text).desired_rows(3),
                             false => egui::TextEdit::singleline(text),
                         };
-                        ui.add(field.desired_width(width - 28.0).font(theme::sans(theme::SMALL)))
+                        let room = width - room_beside(ui, "\u{d7}");
+                        ui.add(field.desired_width(room).font(theme::sans(theme::SMALL)))
                             .labelled_by(label.id);
                         if ui
                             .small_button("\u{d7}")
@@ -231,16 +234,19 @@ impl App {
         if writable {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                // Two boxes and a button, so another box's margins and gap.
+                let gaps = BOX_MARGINS + ui.spacing().item_spacing.x;
+                let room = width - room_beside(ui, "Add") - gaps;
                 let key = ui.add(
                     egui::TextEdit::singleline(&mut edit.new_key)
                         .hint_text("name")
-                        .desired_width(width * 0.35)
+                        .desired_width(room * 0.35)
                         .font(theme::mono(10.0)),
                 );
                 let value = ui.add(
                     egui::TextEdit::singleline(&mut edit.new_value)
                         .hint_text("value")
-                        .desired_width(width * 0.65 - 50.0)
+                        .desired_width(room * 0.65)
                         .font(theme::sans(theme::SMALL)),
                 );
                 let entered = (key.lost_focus() || value.lost_focus())

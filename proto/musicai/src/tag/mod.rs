@@ -26,7 +26,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use crate::analysis::key::Key;
+use crate::analysis::key::{energy_level, Key};
 
 /// The metadata fields this tool knows how to write.
 ///
@@ -169,6 +169,8 @@ pub struct Metadata {
     /// Of 7,795 files in one library that carry both, 904 have some other
     /// program's key in the field. Read and never written, as the remixer is.
     pub key: Option<String>,
+    /// Mixed In Key's dedicated EnergyLevel tag. Never written by Booth.
+    pub energy_level: Option<u8>,
 }
 
 impl Metadata {
@@ -187,6 +189,7 @@ impl Metadata {
             // Read off files only; a lookup has no business supplying one.
             remixer: None,
             key: None,
+            energy_level: None,
             // Fall back to the recording's own artist when the release does not
             // name one, which is the common case for a single-artist album.
             album_artist: release
@@ -321,6 +324,32 @@ fn plan<T: TagTarget>(
     (writes, outcome)
 }
 
+/// Embedded artwork for a browser thumbnail. No online lookup or tag writes.
+pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
+    let thumbnail =
+        |data: &[u8]| (data.len() <= coverart::DEFAULT_MAX_BYTES).then(|| data.to_vec());
+    match tag_kind(path)? {
+        TagKind::Id3 => {
+            let tag = id3::Tag::read_from_path(path).ok()?;
+            let picture = tag
+                .pictures()
+                .find(|p| p.picture_type == id3::frame::PictureType::CoverFront)
+                .or_else(|| tag.pictures().next())?;
+            thumbnail(&picture.data)
+        }
+        TagKind::Flac => {
+            let tag = metaflac::Tag::read_from_path(path).ok()?;
+            let picture = tag
+                .pictures()
+                .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+                .or_else(|| tag.pictures().next())?;
+            thumbnail(&picture.data)
+        }
+        TagKind::Mp4 => thumbnail(mp4ameta::Tag::read_from_path(path).ok()?.artwork()?.data),
+        _ => None,
+    }
+}
+
 /// Read whatever of our known fields a file already carries.
 ///
 /// The inverse of [`write_tags`], sharing the same field mapping so the two
@@ -341,6 +370,8 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
             metadata.key = KEY_KEYS.iter().find_map(|key| {
                 tag.get_vorbis(key).and_then(|mut values| values.next().map(str::to_string))
             });
+            metadata.energy_level =
+                ENERGY_KEYS.iter().find_map(|key| tag.get_vorbis(key)?.find_map(energy_level));
         }
         Some(TagKind::Id3) => {
             let mut tag = id3::Tag::read_from_path(path).unwrap_or_default();
@@ -354,6 +385,8 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
             metadata.key = id3::TagLike::get(&tag, "TKEY")
                 .and_then(|frame| frame.content().text())
                 .map(str::to_string);
+            metadata.energy_level =
+                tag.extended_texts().find_map(|text| tagged_energy(&text.description, &text.value));
         }
         Some(TagKind::Mp4) => {
             // A file that will not parse is left with nothing rather than
@@ -374,6 +407,10 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
                     let found = tag.strings_of(&ident).next().map(str::to_string);
                     found
                 });
+                metadata.energy_level = tag.strings().find_map(|(key, value)| match key {
+                    mp4ameta::DataIdent::Freeform { name, .. } => tagged_energy(name, value),
+                    _ => None,
+                });
             }
         }
         Some(TagKind::Ogg) => {
@@ -382,6 +419,7 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
             // with an MP4, a file whose comments will not read is left
             // nameless rather than refused.
             if let Ok(pairs) = ogg_comments(path) {
+                metadata.energy_level = pairs.iter().find_map(|(k, v)| tagged_energy(k, v));
                 for field in Field::ALL {
                     let value = pairs
                         .iter()
@@ -401,6 +439,7 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
         }
         Some(TagKind::Wma) => {
             if let Ok(pairs) = crate::audio::ffmpeg::tags(path) {
+                metadata.energy_level = pairs.iter().find_map(|(k, v)| tagged_energy(k, v));
                 for field in Field::ALL {
                     let Some(key) = field.ffmpeg_key() else { continue };
                     let value = pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
@@ -430,6 +469,12 @@ const REMIXER_KEYS: [&str; 2] = ["REMIXER", "MIXARTIST"];
 
 /// The names a key goes by outside ID3, which has `TKEY`.
 const KEY_KEYS: [&str; 2] = ["INITIALKEY", "KEY"];
+
+const ENERGY_KEYS: [&str; 3] = ["ENERGYLEVEL", "ENERGY LEVEL", "ENERGY_LEVEL"];
+
+fn tagged_energy(key: &str, value: &str) -> Option<u8> {
+    ENERGY_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k)).then(|| energy_level(value))?
+}
 
 fn set_field(metadata: &mut Metadata, field: Field, value: Option<String>) {
     let Some(value) = value else { return };
@@ -951,6 +996,7 @@ mod tests {
             acoustid: Some("acoust-id".into()),
             remixer: None,
             key: None,
+            energy_level: None,
         }
     }
 

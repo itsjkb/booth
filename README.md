@@ -1,5 +1,7 @@
 # Booth
 
+> Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 A DJ library that prepares tracks and writes the USB drives a Pioneer / AlphaTheta player reads —
 without rekordbox anywhere in the process.
 
@@ -14,7 +16,7 @@ been seen to write.
 cargo run --release          # the library window
 ```
 
-![Booth: the browser, the waveform and the drive dock](docs/booth.png)
+![Booth: the deck, the collection and the list](docs/booth.png)
 
 Everything runs on your machine. Nothing is uploaded, there is no account, and the one thing that
 needs the network — asking AcoustID and MusicBrainz what a recording is — is a feature you turn on
@@ -273,6 +275,10 @@ and a lot of hexdumps, which [`docs/onelibrary.md`](docs/onelibrary.md) records 
 the parts that turned out to be wrong.
 
 ## License
+
+The window is set in IBM Plex Sans, by IBM, under the SIL Open Font License, and its icons are
+from Phosphor, under the MIT licence. Both licences are in
+[`booth/assets/fonts`](booth/assets/fonts), and in `Resources/Licenses` in the Mac app.
 
 The [Booth Public Source License](LICENSE): free to download, run and modify for personal,
 educational and internal use, and free to redistribute through non-commercial and open-source

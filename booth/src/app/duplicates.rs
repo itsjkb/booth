@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Hearing the copies in the duplicates sheet, and what is known about each.
 //!
 //! Which of three paths to keep is a hard question to answer from the paths.
@@ -289,7 +291,9 @@ fn details(track: &Track, library: &Library) -> Vec<(&'static str, String)> {
     if !track.key.is_empty() {
         music.push(track.key.clone());
     }
-    if track.energy > 0 {
+    if let Some(level) = track.mixed_in_key_energy() {
+        music.push(format!("energy {level}/10 (Mixed In Key)"));
+    } else if track.energy > 0 {
         music.push(format!("energy {}/5", track.energy));
     }
 

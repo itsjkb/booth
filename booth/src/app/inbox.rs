@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The review inbox, as the window draws it and answers it.
 //!
 //! What is kept and how it is written down is [`crate::review`]. This is the
@@ -515,10 +517,13 @@ impl App {
             false => 0,
         };
 
+        // Where the list's name was, so the size the list's name was.
+        let name = match self.config.classic_layout {
+            true => theme::sans(theme::HEADING),
+            false => theme::title(25.0),
+        };
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("To review").font(theme::sans(theme::HEADING)).color(theme::text()),
-            );
+            ui.label(RichText::new("To review").font(name).color(theme::text()));
             ui.add_space(8.0);
             let mut said = format!("{} waiting", entries.len());
             let hidden = self.hidden_count();
@@ -1481,29 +1486,19 @@ impl App {
     /// this window uses for "this wants you".
     pub(super) fn review_row_in_sidebar(&mut self, ui: &mut Ui) {
         let waiting = self.review_count();
-        ui.horizontal(|ui| {
-            let colour = if self.reviewing { theme::amber() } else { theme::text() };
-            if ui
-                .add(
-                    egui::Label::new(RichText::new("To review").color(colour))
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_text(
-                    "Suggestions waiting for a yes or a no. Nothing changes until you answer.",
-                )
-                .clicked()
-            {
-                self.reviewing = true;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let colour = if waiting > 0 { theme::amber() } else { theme::dim() };
-                ui.label(
-                    RichText::new(waiting.to_string())
-                        .font(theme::mono(theme::SMALL))
-                        .color(colour),
-                );
-            });
-        });
+        let mut row = workspace::NavRow::new(theme::icon::TRAY, "To review");
+        row.on = self.reviewing;
+        row.count = Some(workspace::counted(waiting));
+        row.asks = (waiting > 0).then(theme::amber);
+        if row
+            .show(ui)
+            .on_hover_text(
+                "Suggestions waiting for a yes or a no. Nothing changes until you answer.",
+            )
+            .clicked()
+        {
+            self.reviewing = true;
+        }
     }
 }
 

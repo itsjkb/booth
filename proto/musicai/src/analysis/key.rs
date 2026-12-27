@@ -103,6 +103,15 @@ impl Key {
     /// The tempo has to be there: `3A - Title` on its own could be somebody's
     /// numbering, and a key is not something to take from a coincidence.
     pub fn mixed_in_key(text: &str) -> Option<(Key, &str)> {
+        Self::mixed_in_key_fields(text).map(|(key, _, name)| (key, name))
+    }
+
+    /// Only a whole rating between the tempo and a nonempty name is energy.
+    pub fn mixed_in_key_energy(text: &str) -> Option<u8> {
+        Self::mixed_in_key_fields(text)?.1
+    }
+
+    fn mixed_in_key_fields(text: &str) -> Option<(Key, Option<u8>, &str)> {
         let (code, rest) = text.trim_start().split_once(" - ")?;
         let key = parse_camelot(code.trim())?;
         let (tempo, rest) = rest.split_once(" - ")?;
@@ -110,11 +119,12 @@ impl Key {
         if !(40.0..=250.0).contains(&tempo) {
             return None;
         }
-        let rest = match rest.split_once(" - ") {
-            Some((energy, name)) if matches!(energy.trim().parse::<u8>(), Ok(1..=10)) => name,
-            _ => rest,
-        };
-        Some((key, rest.trim()))
+        if let Some((energy, name)) = rest.split_once(" - ") {
+            if let Some(rank) = energy_level(energy).filter(|_| !name.trim().is_empty()) {
+                return Some((key, Some(rank), name.trim()));
+            }
+        }
+        Some((key, None, rest.trim()))
     }
 
     /// The Camelot code a DJ mixes by, e.g. `8A` or `11B`.
@@ -346,6 +356,14 @@ fn parse_open_key(text: &str) -> Option<Key> {
     parse_camelot(&format!("{}{letter}", (number + 6) % 12 + 1))
 }
 
+pub(crate) fn energy_level(text: &str) -> Option<u8> {
+    let digits = text.trim();
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u8>().ok().filter(|level| (1..=10).contains(level))
+}
+
 fn parse_camelot(text: &str) -> Option<Key> {
     let bytes = text.as_bytes();
     if bytes.len() < 2 || bytes.len() > 3 {
@@ -361,10 +379,14 @@ fn parse_camelot(text: &str) -> Option<Key> {
     if !(1..=12).contains(&number) {
         return None;
     }
-    // Invert the mapping in `camelot`: find the tonic whose code is this one.
-    (0..PITCHES as u8)
-        .map(|tonic| Key { tonic, mode })
-        .find(|key| key.camelot() == text.to_ascii_uppercase())
+    // Invert camelot() without formatting twelve keys for each comparison
+    // when sorting a collection whose titles start with these codes.
+    if !bytes[0].is_ascii_digit() || bytes[0] == b'0' {
+        return None;
+    }
+    let offset = if mode == Mode::Minor { 4 } else { 7 };
+    let tonic = ((number - 1 + 12 - offset) * 7 % 12) as u8;
+    Some(Key { tonic, mode })
 }
 
 #[cfg(test)]
@@ -436,6 +458,27 @@ mod tests {
     }
 
     #[test]
+    fn a_rating_needs_a_valid_key_tempo_whole_number_and_name() {
+        for level in 1..=10 {
+            let name = format!("12b - 124.5 - {level} - Title");
+            assert_eq!(Key::mixed_in_key_energy(&name), Some(level));
+        }
+        for invalid in [
+            "1A - 120 - 0 - Title",
+            "1A - 120 - 11 - Title",
+            "1A - 120 - +6 - Title",
+            "1A - 120 - 7.5 - Title",
+            "1A - 120 - 4 - ",
+            "10A - 120 - Title",
+            "13A - 120 - 4 - Title",
+            "Artist - 124 - 6 - Title",
+            "1A - 1998 - 4 - Title",
+        ] {
+            assert_eq!(Key::mixed_in_key_energy(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
     fn c_major_is_named_and_coded_correctly() {
         let key = Key { tonic: 0, mode: Mode::Major };
         assert_eq!(key.name(), "C");
@@ -467,6 +510,8 @@ mod tests {
         for tonic in 0..12 {
             for mode in [Mode::Major, Mode::Minor] {
                 assert!(seen.insert(Key { tonic, mode }.camelot()), "duplicate code");
+                let key = Key { tonic, mode };
+                assert_eq!(parse_camelot(&key.camelot()), Some(key));
             }
         }
         assert_eq!(seen.len(), 24);

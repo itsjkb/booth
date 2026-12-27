@@ -1,3 +1,4 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
 //! One way of asking somebody to choose.
 //!
 //! Every place that waits on a person to pick used to lay its answers out its
@@ -39,6 +40,18 @@ pub(super) fn sheet<'a>(
         .constrain(true)
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
+        .default_height(as_tall_as(sheet_height(ctx)))
+}
+
+/// How tall a sheet may get before it scrolls, where it could be this tall at
+/// the very most.
+///
+/// egui starts every window off at one height of its own, which on the sync
+/// sheet put the button the sheet is for under the edge. So it is what fits
+/// instead, less a margin that leaves the window it is over showing, unless the
+/// window is a small one and what is on the sheet matters more.
+fn as_tall_as(most: f32) -> f32 {
+    (most - 80.0).max(most.min(480.0))
 }
 
 /// What a line is, which is what its gutter says: `=` for how things are,

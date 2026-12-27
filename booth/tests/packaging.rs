@@ -87,6 +87,30 @@ fn the_bundle_has_everything_macos_looks_for() {
 }
 
 #[test]
+fn the_licences_of_the_typefaces_go_wherever_the_typefaces_do() {
+    let dir = Scratch::new("typefaces");
+    let app = bundle(&dir.0, "1.2.3");
+
+    let fonts = repo().join("booth/assets/fonts");
+    let licences: Vec<PathBuf> = std::fs::read_dir(&fonts)
+        .expect("the typefaces are in the repository")
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .collect();
+    // One for the words and one for the icons, by two different makers.
+    assert_eq!(licences.len(), 2, "{licences:?}");
+    for licence in licences {
+        let shipped = app.join("Contents/Resources/Licenses").join(licence.file_name().unwrap());
+        assert_eq!(
+            std::fs::read(&shipped).unwrap_or_default(),
+            std::fs::read(&licence).unwrap(),
+            "{} is not in the app",
+            shipped.display()
+        );
+    }
+}
+
+#[test]
 fn the_binaries_are_executable() {
     let dir = Scratch::new("modes");
     let app = bundle(&dir.0, "1.2.3");

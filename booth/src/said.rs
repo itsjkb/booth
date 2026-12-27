@@ -136,6 +136,14 @@ pub struct Said {
     /// is read again for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Read-only EnergyLevel. A partial scan also checks the file's title
+    /// prefix. Zero means no rating. Older snapshots have None until read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_level: Option<u8>,
+    /// A search looked up the rating before this file's first normal read.
+    /// Its empty names must not count as a previous version of the tags.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub energy_only: bool,
 }
 
 impl Said {
@@ -164,7 +172,44 @@ impl Said {
                 .unwrap_or_default(),
             genre: text(&tags.genre),
             key: Some(text(&tags.key)),
+            energy_level: Some(tags.energy_level.unwrap_or(0)),
+            energy_only: false,
         }
+    }
+
+    /// The background index must not accept unrelated tag changes, reset
+    /// the file watcher, or win a race with a relink or a full tag read.
+    pub fn keep_energy(self, track: &mut Track) -> bool {
+        if self.path != track.path {
+            return false;
+        }
+        let level = self
+            .energy_level
+            .filter(|n| (1..=10).contains(n))
+            .or_else(|| booth_cli::analysis::key::Key::mixed_in_key_energy(&self.title))
+            .unwrap_or(0);
+        if let Some(known) = track.file_said.as_mut().filter(|s| s.path == self.path) {
+            if known.energy_level.is_some()
+                && (known.stamp == self.stamp || known.stamp.modified > self.stamp.modified)
+            {
+                return false;
+            }
+            known.energy_level = Some(level);
+            // A full snapshot must retain its earlier stamp so the visible
+            // row still refreshes the other fields after an external edit.
+            if known.energy_only {
+                known.stamp = self.stamp;
+            }
+        } else {
+            track.file_said = Some(Box::new(Self {
+                path: self.path,
+                stamp: self.stamp,
+                energy_only: true,
+                energy_level: Some(level),
+                ..Self::default()
+            }));
+        }
+        true
     }
 
     /// The key to take from this file: one it did not say when last read. So a
@@ -226,7 +271,8 @@ impl Said {
     /// the file has changed since it was last read, or, never having been
     /// read, what the collection has nothing for.
     pub fn news(&self, track: &Track) -> Vec<(Field, String)> {
-        let before = track.file_said.as_deref().filter(|said| said.path == self.path);
+        let before =
+            track.file_said.as_deref().filter(|said| said.path == self.path && !said.energy_only);
         let mut news = self.against(track);
         news.retain(|(field, value)| match before {
             Some(before) => before.get(*field) != value,
@@ -265,6 +311,8 @@ pub struct Watcher {
     /// frame.
     asked: HashMap<PathBuf, Instant>,
     wake: Wake,
+    index: Option<mpsc::Receiver<Vec<(u32, Said)>>>,
+    indexed: Option<usize>,
 }
 
 struct Asked {
@@ -303,7 +351,7 @@ impl Watcher {
             let mut silent: HashSet<(PathBuf, Stamp)> = HashSet::new();
             while let Ok(Asked { id, path, known, unmeasured }) = questions.recv() {
                 let Ok(stamp) = Stamp::of(&path) else { continue };
-                if !stamp.settled() {
+                if !stamp.settled() || crate::missing::only_online(&path) {
                     continue;
                 }
                 let said = match Some(stamp) == known {
@@ -314,8 +362,7 @@ impl Watcher {
                 };
                 let mut secs = None;
                 // Scrolling past a file must not be what downloads it.
-                let look = unmeasured && !crate::missing::only_online(&path);
-                if look && !silent.contains(&(path.clone(), stamp)) {
+                if unmeasured && !silent.contains(&(path.clone(), stamp)) {
                     secs = booth_cli::audio::decode::header_secs(&path);
                     if secs.is_none() {
                         silent.insert((path.clone(), stamp));
@@ -339,7 +386,87 @@ impl Watcher {
                 None
             }
         };
-        Self { ask, answers, asked: HashMap::new(), wake }
+        Self { ask, answers, asked: HashMap::new(), wake, index: None, indexed: None }
+    }
+
+    /// A sort or a filter needs ratings for rows that may never have been
+    /// visible. Backfill legacy imports in batches on a separate worker so
+    /// normal reads of the visible files still have priority.
+    pub fn index_energy(&mut self, tracks: &[Track], needed: bool) {
+        if !needed {
+            self.indexed = None;
+            return;
+        }
+        if self.index.is_some() || self.indexed == Some(tracks.len()) {
+            return;
+        }
+        self.indexed = Some(tracks.len());
+        let paths: Vec<_> = tracks
+            .iter()
+            .filter(|track| !track.path.as_os_str().is_empty())
+            .map(|track| {
+                let known = track
+                    .file_said
+                    .as_ref()
+                    .filter(|s| s.path == track.path && s.energy_level.is_some())
+                    .map(|s| s.stamp);
+                (track.id, track.path.clone(), known)
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        let waking = self.wake.clone();
+        let started =
+            std::thread::Builder::new().name("reading energy ratings".into()).spawn(move || {
+                let wake = || {
+                    if let Some(wake) = waking.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        wake();
+                    }
+                };
+                for chunk in paths.chunks(256) {
+                    let results = chunk
+                        .iter()
+                        .filter_map(|(id, path, known)| {
+                            let stamp = Stamp::of(path).ok()?;
+                            if Some(stamp) == *known
+                                || !stamp.settled()
+                                || crate::missing::only_online(path)
+                            {
+                                return None;
+                            }
+                            Some((*id, Said::read(path).ok()?))
+                        })
+                        .collect();
+                    if send.send(results).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+                drop(send);
+                wake();
+            });
+        match started {
+            Ok(_) => self.index = Some(receive),
+            Err(e) => crate::error!("could not start reading energy ratings: {e}"),
+        }
+    }
+
+    pub fn indexing_energy(&self) -> bool {
+        self.index.is_some()
+    }
+
+    pub fn energy_answers(&mut self) -> Vec<(u32, Said)> {
+        let mut answers = Vec::new();
+        while let Some(receiver) = &self.index {
+            match receiver.try_recv() {
+                Ok(batch) => answers.extend(batch),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => self.index = None,
+            }
+        }
+        answers
     }
 
     pub fn wake_with(&self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -358,7 +485,9 @@ impl Watcher {
             let _ = ask.send(Asked {
                 id: track.id,
                 path: track.path.clone(),
-                known: known.filter(|said| said.key.is_some()).map(|said| said.stamp),
+                known: known
+                    .filter(|said| said.key.is_some() && said.energy_level.is_some())
+                    .map(|said| said.stamp),
                 unmeasured: track.duration_secs <= 0.0,
             });
         }
@@ -389,6 +518,35 @@ mod tests {
         track.genre = genre.into();
         track.file_said = before.map(Box::new);
         track
+    }
+
+    #[test]
+    fn a_dedicated_rating_wins_then_prefixes_then_booths_separate_measurement() {
+        use crate::library::EnergyScale::{Booth, MixedInKey};
+        let mut file = said("Batu", "Techno");
+        file.title = "2A - 123 - 6 - Marrow".into();
+        file.energy_level = Some(7);
+        let mut record = track("Batu", "Techno", Some(file));
+        record.title = "1A - 122 - 5 - Marrow".into();
+        record.energy = 4;
+        assert_eq!(MixedInKey.rating(&record), Some(7));
+        assert_eq!(Booth.rating(&record), Some(4));
+        assert_eq!(record.browser_title(), "Marrow");
+        assert_eq!(record.title, "1A - 122 - 5 - Marrow");
+        record.energy = 1;
+        let json = serde_json::to_string(&record).unwrap();
+        let mut record: Track = serde_json::from_str(&json).unwrap();
+        assert_eq!(MixedInKey.rating(&record), Some(7));
+        record.file_said.as_mut().unwrap().energy_level = Some(11);
+        assert_eq!(MixedInKey.rating(&record), Some(6));
+        record.path = "/music/8A - 122 - 10 - Marrow.mp3".into();
+        assert_eq!(MixedInKey.rating(&record), Some(5));
+        record.title = "Marrow".into();
+        assert_eq!(MixedInKey.rating(&record), Some(10));
+        record.path = "/music/8A - 122 - 7813004_title.mp3".into();
+        assert_eq!(MixedInKey.rating(&record), Some(2));
+        record.energy = 0;
+        assert_eq!(MixedInKey.rating(&record), None);
     }
 
     #[test]

@@ -543,7 +543,11 @@ impl App {
             track.key = key;
             track.key_confidence = 0.0;
         }
+        let before = track.mixed_in_key_energy();
         track.file_said = Some(Box::new(said.kept_for(track)));
+        if before != track.mixed_in_key_energy() {
+            self.pending_rebuild = true;
+        }
     }
 
     /// A file Booth has just written, as it reads now. Kept and not weighed:
@@ -551,13 +555,25 @@ impl App {
     /// name typed while the write was on its way.
     pub(super) fn wrote_file(&mut self, id: u32, said: Said) {
         if let Some(track) = self.library.get_mut(id).filter(|track| track.path == said.path) {
+            let before = track.mixed_in_key_energy();
             track.file_said = Some(Box::new(said));
+            if before != track.mixed_in_key_energy() {
+                self.pending_rebuild = true;
+            }
             self.learned.get_or_insert_with(std::time::Instant::now);
         }
     }
 
     /// Fold in what the files of the rows on screen turned out to say.
     pub(super) fn take_reread(&mut self) {
+        for (id, said) in self.watcher.energy_answers() {
+            let Some(track) = self.library.get_mut(id) else { continue };
+            let before = track.mixed_in_key_energy();
+            if said.keep_energy(track) {
+                self.learned.get_or_insert_with(std::time::Instant::now);
+                self.pending_rebuild |= before != track.mixed_in_key_energy();
+            }
+        }
         let mut updated = Vec::new();
         for crate::said::Answer { id, path, said, secs } in self.watcher.answers() {
             // A fact about the file and not a name anybody typed, so nothing
@@ -839,6 +855,63 @@ mod tests {
                 String::new(),
             ),
         )
+    }
+
+    #[test]
+    fn an_energy_search_finds_a_tag_before_the_row_has_been_seen() {
+        let (mut app, tracks) = two_folders("energy-search");
+        let (id, path) = tracks[0].clone();
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.set_vorbis("ENERGYLEVEL", vec!["9"]);
+        tag.save().unwrap();
+        let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(ago).unwrap();
+        let imported = job::read_record(id, &path, false);
+        assert_eq!(imported.mixed_in_key_energy(), Some(9));
+        let old = app.library.get_mut(id).unwrap();
+        old.file_said = None;
+        old.artist = "My edit".into();
+        old.energy = 2;
+        app.text = "energy:>=9".into();
+        app.rebuild();
+        assert!(app.rows.is_empty());
+        let start = std::time::Instant::now();
+        while app.watcher.indexing_energy() {
+            assert!(start.elapsed().as_secs() < 10);
+            app.take_reread();
+            app.flush_requests();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [id]);
+        let track = app.library.get(id).unwrap();
+        assert_eq!(track.artist, "My edit");
+        assert_eq!(track.energy, 2);
+        assert_eq!(track.mixed_in_key_energy(), Some(9));
+        assert!(Said::read(&path).unwrap().news(track).is_empty());
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.set_vorbis("ENERGYLEVEL", vec!["3"]);
+        tag.save().unwrap();
+        let mut app = show_the_list(app, &path, |app| app.rows.is_empty());
+        assert_eq!(app.library.get(id).unwrap().mixed_in_key_energy(), Some(3));
+        // Now the track has a complete snapshot. Pick up a subsequent
+        // change outside Booth even if a search immediately hides the row.
+        app.text.clear();
+        app.rebuild();
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.set_vorbis("ENERGYLEVEL", vec!["10"]);
+        tag.save().unwrap();
+        let later = ago + std::time::Duration::from_secs(20);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        app.text = "energy:10".into();
+        app.rebuild();
+        assert!(app.rows.is_empty());
+        while app.watcher.indexing_energy() {
+            assert!(start.elapsed().as_secs() < 10);
+            app.take_reread();
+            app.flush_requests();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [id]);
     }
 
     #[test]

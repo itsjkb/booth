@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The query bar, which is the browser.
 //!
 //! Everything the list can be filtered by is expressible as text. That is the
@@ -20,6 +22,7 @@ use crate::library::{Role, Track};
 /// A parsed query: what to match, and how to draw the text that said so.
 #[derive(Clone, Debug, Default)]
 pub struct Query {
+    pub energy_scale: crate::library::EnergyScale,
     pub terms: Vec<Term>,
     pub tokens: Vec<Token>,
 }
@@ -340,12 +343,17 @@ impl Query {
 
     /// Whether a track should be listed.
     pub fn matches(&self, track: &Track, context: &Context<'_>) -> bool {
-        self.terms.iter().all(|term| term.holds(track, context) != term.negated)
+        self.terms.iter().all(|term| term.holds(track, context, self.energy_scale) != term.negated)
     }
 }
 
 impl Term {
-    fn holds(&self, track: &Track, context: &Context<'_>) -> bool {
+    fn holds(
+        &self,
+        track: &Track,
+        context: &Context<'_>,
+        scale: crate::library::EnergyScale,
+    ) -> bool {
         match &self.test {
             Test::Invalid => false,
             // The title covers a remixer credited there, so the remixer is
@@ -385,7 +393,9 @@ impl Term {
             Test::Format(extension) => track.format.eq_ignore_ascii_case(extension),
             Test::Bitrate(compare) => compare.holds(track.bitrate_kbps as f64),
             Test::LowQuality => track.low_quality().is_some(),
-            Test::Energy(compare) => compare.holds(track.energy as f64),
+            Test::Energy(compare) => {
+                scale.rating(track).is_some_and(|n| compare.holds(f64::from(n)))
+            }
             Test::Duplicates(_) => context.duplicates.contains(&track.id),
         }
     }
@@ -484,7 +494,7 @@ pub const HELP: &[(&str, &[Help])] = &[
             Help { example: "bpm:124-128", means: "anywhere in the range" },
             Help { example: "key:8A", means: "that key exactly" },
             Help { example: "key:~8A", means: "that key and everything that mixes with it" },
-            Help { example: "energy:>=4", means: "how much is going on, 1 to 5" },
+            Help { example: "energy:>=7", means: "Energy column (1–10, or 1–5 in Booth mode)" },
         ],
     ),
     (
@@ -791,7 +801,29 @@ mod tests {
     }
 
     #[test]
+    fn energy_defaults_to_the_ten_point_column_and_excludes_unknowns() {
+        let mut t = track(1);
+        t.energy = 4;
+        assert!(matches("energy:8", &t));
+        t.title = "2A - 124 - 7 - A track".into();
+        assert!(matches("energy:7", &t));
+        assert!(!matches("energy:>=8", &t));
+        t.energy = 0;
+        assert!(matches("energy:>=7", &t));
+        t.title.clear();
+        assert!(!matches("energy:<5", &t));
+    }
+
+    #[test]
     fn at_least_and_at_most_include_the_number_written() {
+        let matches = |text: &str, track: &Track| {
+            let (drives, playlists) = empty_context();
+            let context =
+                Context { now: NOW, drives: &drives, playlists: &playlists, duplicates: &[] };
+            let mut query = Query::parse(text);
+            query.energy_scale = crate::library::EnergyScale::Booth;
+            query.matches(track, &context)
+        };
         // On a scale of five, `>=4` means four or five and `>4` means five.
         // Both were documented; only the strict pair was implemented, and
         // `energy:>=4` quietly matched nothing at all.

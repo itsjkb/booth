@@ -43,12 +43,32 @@ bundle, and a disk image to install it from. See the packaging section of the
 
 ## One window
 
-There are no modes. The search bar is across the top, the collection down the
-left, the browser in the middle with the prep editor beneath it rather than in
-place of it, the inspector on the right, and the drive dock along the bottom
-where the delta is always visible.
+There are no modes. The record being worked on is across the top. Under it are
+the collection, down the left, and the list, with a line along the bottom for the
+drive and for whatever is going on.
 
 ![Booth](../docs/booth.png)
+
+**The deck** has the sleeve, the names, the tempo, the key and the time, at a size
+that can be read from further away than the keyboard. The music runs past a
+playhead that stays in the middle, as it does on a player, so what is coming is
+always the same distance from the eye. Thirty-two beats of it are showing until
+the wheel or a pinch changes that, and Esc puts them back. Drag the record to move
+it by hand, drag a cue to move the cue, and right-click for its colours. The whole
+record is in one line under that, with its hot cues by letter and its sections by
+name, and a click on it goes there. The eight pads are the eight hot cues; the
+mark beside the volume is the memory one.
+
+**The deck folds down to a line** from the button at its top right, for when it is
+the list that wants the room. **Track details**, next to that, opens a panel with
+what the deck has no room for: the names, to be edited, what was measured, the
+jobs that can be run on this one track, its tags, its stems and its words.
+
+**The classic layout is still there**, under **Windows**: the list in the middle
+with the waveform under it, the details always at the side, and the batch buttons,
+the drive and the log along the bottom. Everything does the same thing in both.
+Where something below is said to be in a particular place, it is where it is in
+the new one.
 
 Every button, box, switch, menu and field says what it does when the pointer
 rests on it, and how long it has to rest is a setting — zero for somebody
@@ -60,9 +80,11 @@ program's own. The eight hot-cue colours are not among them — those are writte
 into the cues and go on the drive, so a player lights its buttons with them.
 
 **Any of the five sections can go to a window of its own** — the collection,
-the browser, the prep editor, the inspector, the drive dock. The **Windows** menu
-on the search bar sends one out and brings it back; so does closing the window it
-went to, so nothing can be shut out of existence. Which ones are out is
+the browser, the prep editor, the inspector, the drives. The **Windows** menu at
+the top right sends one out and brings it back; so does closing the window it
+went to, so nothing can be shut out of existence. The prep editor is the waveform
+under the list from the classic layout, and while it is out the deck is down to
+its one line, so that there is one of it to watch and not two. Which ones are out is
 remembered between runs, because which screen the waveform lives on is exactly
 the sort of thing that is annoying to set twice. The log has always had a
 window of its own and is listed in the same menu.
@@ -99,8 +121,8 @@ genre that would replace one, words a lyrics server found that may be another
 pressing's, tags about to go into a file named nothing like them, a copier's
 file name that could go back: each waits in **To review**, in the Collection
 list, with its count in amber. Choosing it puts the inbox where the track list
-was, with the prep editor still underneath, so the track a question is about
-can be played before it is answered.
+was, with the deck still over it, so the track a question is about can be
+played before it is answered.
 
 ![The To review inbox](../docs/booth-review.png)
 
@@ -178,7 +200,7 @@ editor.
 | `in:drive:SANDISK` | what is actually on the stick (a prefix is enough) |
 | `in:playlist:peak` | in a playlist; `in:peak` means the same |
 | `format:mp3 bitrate:<256` | files that will not survive the booth |
-| `energy:>3` | the loud end of a crate |
+| `energy:>=7` | tracks rated 7 or higher on the ten-point Energy scale |
 | `dupes:title+artist` | duplicate groups to merge |
 | `peverelist` | a bare word searches artist, title, album, genre and remixer |
 | `artist:peverelist` | only the artist; `title:` and `album:` likewise |
@@ -252,7 +274,7 @@ drive by itself.
 
 ## Doing one track at a time
 
-Every batch job has a single-track twin. The prep editor under the waveform has
+Every batch job has a single-track twin. **Track details** has
 **Analyse**, **Identify**, **Make stems**, **Cue from lyrics**, **Cue from
 vocals** and **Find lyrics** for whatever is selected, and right-clicking any
 row offers the first five plus play, **Guess genre**, copy-into-library, copy the
@@ -333,16 +355,15 @@ set by hand stay even then. **Replace hot cues**, on the selected track, swaps
 them for the ruleset's, and **Put hot cues back** undoes it. The whole of it is
 section 13 of [`docs/cue-rules.md`](../docs/cue-rules.md).
 
-**Each button on the batch strip has a ▾ beside it, with Only new and Redo
-all.** The button itself does the tracks that need it, and says how many; *Redo
-all* does everything showing, whatever it has been through. Holding shift is
-the shortcut for the second, and turns the labels round to say so: Analyse
-becomes Re-analyse, Make stems becomes Remake stems. The strip opens with what
-it will act on, *All 9 shown* or *3 selected*. That is what to reach for when what one of them
-produces has changed — a new waveform, a different grid, a better recogniser —
-and every track in the collection is holding an answer from the old code.
-Without it a track that has been through a job is simply not counted, and a
-collection that has had everything done to it reads *All have stems*.
+**Each job under Prepare, over the list, does the tracks that need it and says how
+many that is.** The arrows beside it do it again to everything showing, whatever it
+has been through. In the classic layout the two are *Only new* and *Redo all*, under
+the ▾ beside each button, and holding shift is the shortcut for the second. The menu
+opens with what it will act on, *All 9 shown* or *3 selected*. Doing one again is
+what to reach for when what it produces has changed — a new waveform, a different
+grid, a better recogniser — and every track in the collection is holding an answer
+from the old code. Otherwise a track that has been through a job is simply not
+counted, and a collection that has had everything done to it says *none new*.
 
 It used to be shift alone, which nothing on screen said until the pointer had
 rested on a button.
@@ -582,17 +603,27 @@ library is left alone, re-importing a folder does not double it, and a different
 file that happens to share a name gets a suffix rather than overwriting
 anything.
 
-Settings (bottom left) has the three choices — copy, ask each time, or leave
-everything where it is — along with the library folder itself, the stems folder,
-and whether editing a name also rewrites the file. Tracks added before you
-changed any of it can be brought in from there, or one at a time from the
-inspector.
+Settings (the gear at the top right) has the three choices — copy, ask each
+time, or leave everything where it is — along with the library folder itself, the
+stems folder, and whether editing a name also rewrites the file. Tracks added
+before you changed any of it can be brought in from there, or one at a time from
+the track's details.
 
 ## What the columns mean
 
-Artist, Title, Length, BPM, Key, Energy, Genre, Stems, Location. **Click a heading to
-sort by it**; click again to reverse. Names start forwards, measurements start at the
-loud end, and the choice is remembered between runs.
+The browser opens with Title, Artist, Preview, BPM, Key, Energy, Genre and Time.
+**Click a heading to sort by it** and click again to reverse. Names start in
+alphabetical order and measurements start at the high end. Booth remembers
+your choice between runs.
+
+Preview shows the waveform saved by analysis and brings up embedded cover
+art beside the title. Browsing uses the existing cache and leaves the audio
+alone. Mixed In Key prefixes stay in the original tags and the title editor.
+The browser hides those prefixes to make names easier to scan.
+
+**Right-click a heading** to show Stems, Quality or Location, choose the
+Energy scale, or switch to **Compact layout** for shorter, artist-first rows.
+**Reset to default** restores the browser with artwork and previews.
 
 **A playlist opens in its own order.** A set is put together in an order, so in
 a playlist a **#** column comes first, giving each track's place in it, and the
@@ -603,24 +634,15 @@ playlist keeps its own, renaming one takes its sort with it, and the
 collection's sort is left as it was. The collection has no order of its own, so
 the **#** column is not laid out there.
 
-The header stays put when the list is scrolled, and it is where the columns are
-worked. **Drag a boundary between two headings** to resize the column on its
-left. The room comes from the columns of names to its right (Artist, Title,
-Genre, Location), nearest first, and the numbers in between slide along at the
-width they had. **Double-click a boundary** to make the column as wide as the
-longest thing in it. **Right-click the header** for which columns there are at
-all: every column is listed whether it is showing or not, so one turned
-off can be turned back on, and **Reset to default** puts the whole lot back.
-The last column cannot be turned off — the menu to undo it lives on the header.
+The header stays put when the list scrolls. **Drag a boundary between two
+headings** to resize the column on its left. Names and previews to the right
+give up space first. **Double-click a boundary** to fit the longest entry.
+Booth remembers which columns you chose and how wide you left them.
 
-Widths and which columns are on are remembered between runs, alongside the sort
-and the panel sizes. The list always fills the window: the numbers keep their
-width, because half a tempo is a different tempo, and the names share what is
-left in proportion. When that would cut the names too short to tell apart,
-Stems is left out first, then Location, Genre, Energy, Length and Key, until the
-list is wider. The right-click menu marks those **(no room)**, so one that is
-waiting for space does not look like one you turned off. The Missing list always
-keeps Location.
+In a narrow browser, Genre gives way and the artist can move under the title.
+Columns return when the list is wider. The header menu marks columns that
+are waiting for space with **(no room)**. The Missing list always keeps
+Location.
 
 A length comes from the file's header until the track is analysed, which
 measures it. A few files do not say, and show a dash until then.
@@ -654,22 +676,30 @@ path is worse than one that names none.
 
 ## The energy meter
 
-Five blocks, a rank rather than a measurement: what it has to do is sort a crate
-so the tools are at one end and the peak-time records at the other. It is taken
-from the onset density of the loudest fifteen seconds of the track — the peak,
-because what decides where a record sits in a crate is how hard it goes at its
-best, not how much of it is intro.
+**Mixed In Key** is the default. Booth reads the file's `EnergyLevel` tag
+first, then checks for a prefix like `1A - 123 - 7 - Nocturnes` in the title
+or filename. That track scores 7 out of 10. Without a Mixed In Key rating,
+Booth doubles its own five-point score for display, so 4/5 appears as 8/10.
+Hover over a row to see the source. A dash means neither score is available.
+Booth never writes the Mixed In Key rating or replaces it during analysis.
+
+Click **Energy** to sort highest first. Sorting and `energy:` searches use
+the displayed scale. The first sort or search can take a moment while Booth
+checks older imports for ratings in the background. Missing scores sort last.
+Right-click the header and choose **Booth · 1–5** to use the original scale,
+including for saved searches such as `energy:>=4`.
+
+Booth measures how closely spaced the musical onsets are in the busiest
+fifteen seconds of a track. A long intro has little effect on that score.
 
 Measured off the frames rather than off the detected sections, so a track with
 no grid still gets one: not knowing where the bars are is no reason to claim not
 to know how busy it is. Everything above 16 kHz is left out, because it is the
 first thing a lossy codec throws away and counting it would score the same
 record lower as an MP3 than as a FLAC — a fact about the file, not the music.
-An empty meter means nothing was measured, which is not the same as the quietest
-possible record.
 
-The five thresholds are a calibration table, and the raw figure is shown beside
-the rank in the inspector (`3/5 · 0.072`) and logged for every analysis. If a
+The five thresholds are a calibration table, and in Booth mode the raw figure
+appears beside the rank in the measurements and is logged for every analysis. If a
 library comes out lopsided, that number is the evidence for moving them.
 
 Location is the whole path, shortened at `~`. When the column is too narrow it
@@ -972,7 +1002,7 @@ clap, a chord held for minutes — the one is a guess. None of that is fixed by
 analysing again — the same audio gives the same answer — and all of it is a
 press or two for somebody looking at the waveform.
 
-**Fix grid**, beside the grid reading, opens the controls:
+**Grid**, beside the play button, opens the controls under the deck:
 
 | | |
 |---|---|
@@ -1104,11 +1134,15 @@ the quieter bands may tint the mix went from three to two: at three the leading
 band took so much of it that nothing could tint anything, and every column came
 out the colour of whichever band led — the mid, nearly always.
 
-Three modes, on the right of the cue row, remembered between runs:
+Right-click the waveform to choose between them. It is remembered between runs:
 
-- **bands** — low, mid and high stacked in their own colours, tallest first so
-  the shorter ones land on top. Easiest for finding the kick, because the low
-  band is drawn on its own.
+- **layers** — what the deck opens with. Low, mid and high one over another, blue,
+  amber and white, each drawn to a height of its own. Drawn to one height they sit
+  on top of each other on a modern master, where all three are pressed against the
+  same limit, and the picture is one colour with a fringe.
+- **bands** — in the classic layout, the same with one scale for all three, tallest
+  first so the shorter ones land on top. Easiest for finding the kick, because the
+  low band is drawn on its own.
 - **colour** — one shape, hue added from the frequency content: bass red,
   mid-range green, treble blue, per the table above. What the player draws, so
   it is the one to prep against.
@@ -2131,9 +2165,10 @@ not where the collection says, in the ordinary list, with where each was in red.
 It looks again about every half minute, sooner for the rows on screen, so a drive
 unplugged or put back changes it without being asked. It never holds a record
 that was only ever streamed, which is not a track in the collection yet; those
-are in the window below, which is also where files are found.
+are in the window below, which is also where files are found. With none missing it
+is not in the sidebar.
 
-**Missing files → Missing tracks…**, on the bar along the bottom, lists every track with no file on this
+**Missing tracks…**, under **⋯** at the top right, lists every track with no file on this
 computer, best rated first and then most played, because a library with two
 thousand holes in it is filled from the top. Each says where it was and so
 what would bring it back:
@@ -2304,7 +2339,7 @@ night.
 ![The sync sheet](../docs/booth-sync.png)
 
 
-**Which drive** is a menu in the dock, listing every one the collection knows
+**Drives**, on the line along the bottom, is a menu listing every one the collection knows
 with the ones actually in a socket marked as such, and offering to add another
 or forget the one in use. Forgetting takes a drive off that list and touches
 nothing on the stick.
@@ -2312,7 +2347,7 @@ nothing on the stick.
 Adding used to be offered only while the list was empty, and switching only
 while it held more than one, so setting up a first drive took away every way to
 reach a second: one entry, no picker, no add button. A drive that is not there
-now says *not plugged in* rather than sitting in the dock looking ready — a
+now says *not plugged in* rather than sitting there looking ready — a
 remembered drive is a place and a history, not a stick, and the two read
 identically until something asks.
 
@@ -2327,7 +2362,7 @@ CDJ-3000; for the nexus 2 line and older there is a second one, which takes the
 same image at start rather than over a socket — see *Trying it on an older
 player* in the library README.
 
-The delta in the dock is the difference between the drive's playlist and what
+The delta beside **Sync** is the difference between the drive's playlist and what
 was last written to it, so a moved cue shows as *changed* rather than as a
 re-add. Play counts and tags do not count as changes: they are not things the
 player will see.
@@ -2503,7 +2538,7 @@ unwritable.
 
 ## Player settings
 
-**Player settings**, beside Settings in the dock, is the players' and the mixer's
+**Player settings…**, under **⋯** at the top right, is the players' and the mixer's
 settings rather than this program's: quantize, tempo range, auto cue, jog mode,
 the language, the waveform colour, the crossfader curve, 46 in all, grouped as
 rekordbox's preferences group them. They go on a drive as the four files
@@ -2589,7 +2624,8 @@ rather than a difference they can settle.
 
 ## The log
 
-The dock shows the last line. **LOG** opens the whole thing in a window of its
+The line along the bottom says what was last said, for as long as it takes to
+read. The button at the end of it opens the whole thing in a window of its
 own — a real one, so it can go on a second screen and stay open beside the
 browser without taking anything from the collection. Filter by level, follow the
 tail or park it, clear, or copy everything shown.
@@ -2862,7 +2898,7 @@ rather than a folder inside a folder.
 
 ## Recording a set
 
-**REC**, in the dock beside **LOG**, records what an input hears into a WAV,
+**Record set**, at the top right, records what an input hears into a WAV,
 and pressing it again stops. While it runs it reads as the time recorded, in
 red, with a meter beside it for each channel, which turns amber within 6 dB of
 full scale and red at it. rekordbox now asks for its paid plan for this.
