@@ -43,12 +43,32 @@ bundle, and a disk image to install it from. See the packaging section of the
 
 ## One window
 
-There are no modes. The search bar is across the top, the collection down the
-left, the browser in the middle with the prep editor beneath it rather than in
-place of it, the inspector on the right, and the drive dock along the bottom
-where the delta is always visible.
+There are no modes. The record being worked on is across the top. Under it are
+the collection, down the left, and the list, with a line along the bottom for the
+drive and for whatever is going on.
 
 ![Booth](../docs/booth.png)
+
+**The deck** has the sleeve, the names, the tempo, the key and the time, at a size
+that can be read from further away than the keyboard. The music runs past a
+playhead that stays in the middle, as it does on a player, so what is coming is
+always the same distance from the eye. Thirty-two beats of it are showing until
+the wheel or a pinch changes that, and Esc puts them back. Drag the record to move
+it by hand, drag a cue to move the cue, and right-click for its colours. The whole
+record is in one line under that, with its hot cues by letter and its sections by
+name, and a click on it goes there. The eight pads are the eight hot cues; the
+mark beside the volume is the memory one.
+
+**The deck folds down to a line** from the button at its top right, for when it is
+the list that wants the room. **Track details**, next to that, opens a panel with
+what the deck has no room for: the names, to be edited, what was measured, the
+jobs that can be run on this one track, its tags, its stems and its words.
+
+**The classic layout is still there**, under **Windows**: the list in the middle
+with the waveform under it, the details always at the side, and the batch buttons,
+the drive and the log along the bottom. Everything does the same thing in both.
+Where something below is said to be in a particular place, it is where it is in
+the new one.
 
 Every button, box, switch, menu and field says what it does when the pointer
 rests on it, and how long it has to rest is a setting — zero for somebody
@@ -60,9 +80,11 @@ program's own. The eight hot-cue colours are not among them — those are writte
 into the cues and go on the drive, so a player lights its buttons with them.
 
 **Any of the five sections can go to a window of its own** — the collection,
-the browser, the prep editor, the inspector, the drive dock. The **Windows** menu
-on the search bar sends one out and brings it back; so does closing the window it
-went to, so nothing can be shut out of existence. Which ones are out is
+the browser, the prep editor, the inspector, the drives. The **Windows** menu at
+the top right sends one out and brings it back; so does closing the window it
+went to, so nothing can be shut out of existence. The prep editor is the waveform
+under the list from the classic layout, and while it is out the deck is down to
+its one line, so that there is one of it to watch and not two. Which ones are out is
 remembered between runs, because which screen the waveform lives on is exactly
 the sort of thing that is annoying to set twice. The log has always had a
 window of its own and is listed in the same menu.
@@ -99,8 +121,8 @@ genre that would replace one, words a lyrics server found that may be another
 pressing's, tags about to go into a file named nothing like them, a copier's
 file name that could go back: each waits in **To review**, in the Collection
 list, with its count in amber. Choosing it puts the inbox where the track list
-was, with the prep editor still underneath, so the track a question is about
-can be played before it is answered.
+was, with the deck still over it, so the track a question is about can be
+played before it is answered.
 
 ![The To review inbox](../docs/booth-review.png)
 
@@ -252,7 +274,7 @@ drive by itself.
 
 ## Doing one track at a time
 
-Every batch job has a single-track twin. The prep editor under the waveform has
+Every batch job has a single-track twin. **Track details** has
 **Analyse**, **Identify**, **Make stems**, **Cue from lyrics**, **Cue from
 vocals** and **Find lyrics** for whatever is selected, and right-clicking any
 row offers the first five plus play, **Guess genre**, copy-into-library, copy the
@@ -333,16 +355,15 @@ set by hand stay even then. **Replace hot cues**, on the selected track, swaps
 them for the ruleset's, and **Put hot cues back** undoes it. The whole of it is
 section 13 of [`docs/cue-rules.md`](../docs/cue-rules.md).
 
-**Each button on the batch strip has a ▾ beside it, with Only new and Redo
-all.** The button itself does the tracks that need it, and says how many; *Redo
-all* does everything showing, whatever it has been through. Holding shift is
-the shortcut for the second, and turns the labels round to say so: Analyse
-becomes Re-analyse, Make stems becomes Remake stems. The strip opens with what
-it will act on, *All 9 shown* or *3 selected*. That is what to reach for when what one of them
-produces has changed — a new waveform, a different grid, a better recogniser —
-and every track in the collection is holding an answer from the old code.
-Without it a track that has been through a job is simply not counted, and a
-collection that has had everything done to it reads *All have stems*.
+**Each job under Prepare, over the list, does the tracks that need it and says how
+many that is.** The arrows beside it do it again to everything showing, whatever it
+has been through. In the classic layout the two are *Only new* and *Redo all*, under
+the ▾ beside each button, and holding shift is the shortcut for the second. The menu
+opens with what it will act on, *All 9 shown* or *3 selected*. Doing one again is
+what to reach for when what it produces has changed — a new waveform, a different
+grid, a better recogniser — and every track in the collection is holding an answer
+from the old code. Otherwise a track that has been through a job is simply not
+counted, and a collection that has had everything done to it says *none new*.
 
 It used to be shift alone, which nothing on screen said until the pointer had
 rested on a button.
@@ -582,11 +603,11 @@ library is left alone, re-importing a folder does not double it, and a different
 file that happens to share a name gets a suffix rather than overwriting
 anything.
 
-Settings (bottom left) has the three choices — copy, ask each time, or leave
-everything where it is — along with the library folder itself, the stems folder,
-and whether editing a name also rewrites the file. Tracks added before you
-changed any of it can be brought in from there, or one at a time from the
-inspector.
+Settings (the gear at the top right) has the three choices — copy, ask each
+time, or leave everything where it is — along with the library folder itself, the
+stems folder, and whether editing a name also rewrites the file. Tracks added
+before you changed any of it can be brought in from there, or one at a time from
+the track's details.
 
 ## What the columns mean
 
@@ -981,7 +1002,7 @@ clap, a chord held for minutes — the one is a guess. None of that is fixed by
 analysing again — the same audio gives the same answer — and all of it is a
 press or two for somebody looking at the waveform.
 
-**Fix grid**, beside the grid reading, opens the controls:
+**Grid**, beside the play button, opens the controls under the deck:
 
 | | |
 |---|---|
@@ -1113,11 +1134,15 @@ the quieter bands may tint the mix went from three to two: at three the leading
 band took so much of it that nothing could tint anything, and every column came
 out the colour of whichever band led — the mid, nearly always.
 
-Three modes, on the right of the cue row, remembered between runs:
+Right-click the waveform to choose between them. It is remembered between runs:
 
-- **bands** — low, mid and high stacked in their own colours, tallest first so
-  the shorter ones land on top. Easiest for finding the kick, because the low
-  band is drawn on its own.
+- **layers** — what the deck opens with. Low, mid and high one over another, blue,
+  amber and white, each drawn to a height of its own. Drawn to one height they sit
+  on top of each other on a modern master, where all three are pressed against the
+  same limit, and the picture is one colour with a fringe.
+- **bands** — in the classic layout, the same with one scale for all three, tallest
+  first so the shorter ones land on top. Easiest for finding the kick, because the
+  low band is drawn on its own.
 - **colour** — one shape, hue added from the frequency content: bass red,
   mid-range green, treble blue, per the table above. What the player draws, so
   it is the one to prep against.
@@ -2140,9 +2165,10 @@ not where the collection says, in the ordinary list, with where each was in red.
 It looks again about every half minute, sooner for the rows on screen, so a drive
 unplugged or put back changes it without being asked. It never holds a record
 that was only ever streamed, which is not a track in the collection yet; those
-are in the window below, which is also where files are found.
+are in the window below, which is also where files are found. With none missing it
+is not in the sidebar.
 
-**Missing files → Missing tracks…**, on the bar along the bottom, lists every track with no file on this
+**Missing tracks…**, under **⋯** at the top right, lists every track with no file on this
 computer, best rated first and then most played, because a library with two
 thousand holes in it is filled from the top. Each says where it was and so
 what would bring it back:
@@ -2313,7 +2339,7 @@ night.
 ![The sync sheet](../docs/booth-sync.png)
 
 
-**Which drive** is a menu in the dock, listing every one the collection knows
+**Drives**, on the line along the bottom, is a menu listing every one the collection knows
 with the ones actually in a socket marked as such, and offering to add another
 or forget the one in use. Forgetting takes a drive off that list and touches
 nothing on the stick.
@@ -2321,7 +2347,7 @@ nothing on the stick.
 Adding used to be offered only while the list was empty, and switching only
 while it held more than one, so setting up a first drive took away every way to
 reach a second: one entry, no picker, no add button. A drive that is not there
-now says *not plugged in* rather than sitting in the dock looking ready — a
+now says *not plugged in* rather than sitting there looking ready — a
 remembered drive is a place and a history, not a stick, and the two read
 identically until something asks.
 
@@ -2336,7 +2362,7 @@ CDJ-3000; for the nexus 2 line and older there is a second one, which takes the
 same image at start rather than over a socket — see *Trying it on an older
 player* in the library README.
 
-The delta in the dock is the difference between the drive's playlist and what
+The delta beside **Sync** is the difference between the drive's playlist and what
 was last written to it, so a moved cue shows as *changed* rather than as a
 re-add. Play counts and tags do not count as changes: they are not things the
 player will see.
@@ -2512,7 +2538,7 @@ unwritable.
 
 ## Player settings
 
-**Player settings**, beside Settings in the dock, is the players' and the mixer's
+**Player settings…**, under **⋯** at the top right, is the players' and the mixer's
 settings rather than this program's: quantize, tempo range, auto cue, jog mode,
 the language, the waveform colour, the crossfader curve, 46 in all, grouped as
 rekordbox's preferences group them. They go on a drive as the four files
@@ -2598,7 +2624,8 @@ rather than a difference they can settle.
 
 ## The log
 
-The dock shows the last line. **LOG** opens the whole thing in a window of its
+The line along the bottom says what was last said, for as long as it takes to
+read. The button at the end of it opens the whole thing in a window of its
 own — a real one, so it can go on a second screen and stay open beside the
 browser without taking anything from the collection. Filter by level, follow the
 tail or park it, clear, or copy everything shown.
@@ -2871,7 +2898,7 @@ rather than a folder inside a folder.
 
 ## Recording a set
 
-**REC**, in the dock beside **LOG**, records what an input hears into a WAV,
+**Record set**, at the top right, records what an input hears into a WAV,
 and pressing it again stops. While it runs it reads as the time recorded, in
 red, with a meter beside it for each channel, which turns amber within 6 dB of
 full scale and red at it. rekordbox now asks for its paid plan for this.

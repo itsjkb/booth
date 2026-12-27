@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
 #
 # Assemble Booth.app from binaries that have already been built.
 #
@@ -63,6 +64,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$BOOTH_BIN" "$APP/Contents/MacOS/booth"
 install -m 755 "$CLI_BIN" "$APP/Contents/MacOS/booth-cli"
 
+# The typefaces the window is set in are inside the program, so nothing in the
+# app says whose they are. Their licences are what does, and ask to go along.
+mkdir -p "$APP/Contents/Resources/Licenses"
+install -m 644 "$REPO"/booth/assets/fonts/*.txt "$APP/Contents/Resources/Licenses/"
+
 # The recogniser, where package-macos.sh managed to build it. Both or neither:
 # whisper.cpp is MIT, and the licence goes wherever the program does.
 WHISPER_CLI=${BOOTH_WHISPER_CLI:-}
@@ -73,7 +79,6 @@ if [ -n "$WHISPER_CLI" ] || [ -n "$WHISPER_LICENSE" ]; then
 		exit 1
 	fi
 	install -m 755 "$WHISPER_CLI" "$APP/Contents/MacOS/whisper-cli"
-	mkdir -p "$APP/Contents/Resources/Licenses"
 	install -m 644 "$WHISPER_LICENSE" "$APP/Contents/Resources/Licenses/whisper.cpp.txt"
 fi
 

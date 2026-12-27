@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The line above the list that says what to do next.
 //!
 //! The batch row offers every step there is, each as one button among seven,
@@ -63,7 +65,7 @@ pub(super) fn steps(
 
 impl Step {
     /// The sentence for when this is the thing to do.
-    fn sentence(&self) -> String {
+    pub(super) fn sentence(&self) -> String {
         match self {
             // Most of what needs attention plays: a guessed tempo, no grid.
             // Only a file no player will open is said to not play.
@@ -97,7 +99,7 @@ impl Step {
     }
 
     /// The same, short, for the "then" that follows.
-    fn short(&self) -> String {
+    pub(super) fn short(&self) -> String {
         match self {
             Step::Fix(n, _) => format!("fix {}", plural_tracks(*n)),
             Step::Review(n) => format!("review {}", plural(*n, "suggestion")),
@@ -107,7 +109,7 @@ impl Step {
     }
 
     /// What the button says, where there is one.
-    fn button(&self) -> Option<&'static str> {
+    pub(super) fn button(&self) -> Option<&'static str> {
         match self {
             Step::Fix(..) => Some("Show them"),
             Step::Review(_) => Some("Review"),
@@ -123,7 +125,7 @@ fn plural_tracks(n: usize) -> String {
 }
 
 impl App {
-    fn guide_steps(&self) -> Vec<Step> {
+    pub(super) fn guide_steps(&self) -> Vec<Step> {
         let drive = self.library.drives.get(self.drive).map(|d| d.label.as_str());
         let mut steps = steps(
             self.own_tracks().filter(|t| t.needs_attention().is_some()).count(),
@@ -175,7 +177,7 @@ impl App {
         ui.add_space(2.0);
     }
 
-    fn take_step(&mut self, step: &Step) {
+    pub(super) fn take_step(&mut self, step: &Step) {
         match step {
             Step::Fix(..) => {
                 self.reviewing = false;

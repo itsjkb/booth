@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! What happened, in order, with times.
 //!
 //! There is one of these for the whole program rather than a handle threaded
@@ -213,6 +215,18 @@ pub fn record(level: Level, text: String) {
 pub fn entries(level: Level) -> Vec<Entry> {
     let Ok(sink) = sink().lock() else { return Vec::new() };
     sink.entries.iter().filter(|entry| entry.level >= level).cloned().collect()
+}
+
+/// The last thing kept at or above `level`, and how long ago it was written.
+///
+/// Nothing before the log has been started, which is how a test runs: the
+/// buffer is the whole process's, and one test would read another's.
+pub fn latest(level: Level) -> Option<(Entry, std::time::Duration)> {
+    let now = START.get()?.elapsed();
+    let sink = sink().lock().ok()?;
+    let entry = sink.entries.iter().rev().find(|entry| entry.level >= level)?.clone();
+    let ago = now.saturating_sub(std::time::Duration::from_millis(entry.at_ms));
+    Some((entry, ago))
 }
 
 /// How many writes there have been, for spotting new ones cheaply.

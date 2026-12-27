@@ -1,4 +1,6 @@
-//! The look: one dark surface, four accent colours, and no decoration.
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
+//! The look: one dark surface, four accent colours, and one typeface.
 //!
 //! The shape of the palette is the one the spec page draws the booth panel in.
 //! It is dark because that is where the work happens — a laptop open in a badly
@@ -20,6 +22,7 @@
 //! every other picture means.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontFamily, FontId, TextStyle};
 
@@ -107,17 +110,19 @@ impl Core {
 /// Every scheme on offer. The first is the default.
 pub const SCHEMES: [Scheme; 11] = [
     // This program's own, and the one everything else here was drawn against.
+    // Greys with next to no hue of their own, so that the only colour on the
+    // screen is the music's: the sleeve, the waveform, the cues and the key.
     Core {
         name: "booth",
-        bg: 0x12161A,
-        bg2: 0x1B2127,
-        rule: 0x2C343C,
-        text: 0xD7DDE3,
-        dim: 0x7C8894,
-        red: 0xE8654A,
-        green: 0x57B37F,
-        yellow: 0xE2A03F,
-        blue: 0x5E9BEF,
+        bg: 0x111214,
+        bg2: 0x1B1D20,
+        rule: 0x26292D,
+        text: 0xF1F1F0,
+        dim: 0x82878E,
+        red: 0xEC6A50,
+        green: 0x5CBB85,
+        yellow: 0xF5A93B,
+        blue: 0x5F97F0,
         magenta: 0xE07AB0,
         cyan: 0x4FC3C7,
     }
@@ -444,13 +449,72 @@ pub const CUE_COLORS: [Color32; 8] = [
     rgb(0x98A4AE),
 ];
 
+/// Part of the way from the ground to the ink, for a surface that sits a step
+/// above the one under it.
+///
+/// Worked out rather than named, so that all eleven schemes have the steps and
+/// a light one steps the right way.
+fn raised(by: f32) -> Color32 {
+    mix(booth(), text(), by)
+}
+
+/// A panel beside the list, a step up from it.
+pub fn panel() -> Color32 {
+    raised(0.03)
+}
+
+/// The row the pointer is resting on.
+pub fn hovered() -> Color32 {
+    raised(0.065)
+}
+
+/// The row that is chosen.
+///
+/// A lift rather than the accent. The accent means work waiting or running,
+/// and a list with one row always amber is a list that always looks busy.
+pub fn chosen() -> Color32 {
+    raised(0.12)
+}
+
+/// A step of a meter that is not lit: there to be counted, and no more.
+pub fn unlit() -> Color32 {
+    raised(0.155)
+}
+
+/// A colour by how light it looks, how strong it is, and its hue in degrees.
+///
+/// OKLCH, which is measured by eye, rather than hue, saturation and value,
+/// which are measured by the screen. Where twelve things are told apart by hue
+/// they have to be told apart by nothing else, and at one value a yellow is far
+/// lighter than a blue: down a list it looks like the one that matters.
+pub fn by_eye(lightness: f32, strength: f32, hue: f32) -> Color32 {
+    let (b, a) = hue.to_radians().sin_cos();
+    let (a, b) = (a * strength, b * strength);
+    let long = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let medium = (lightness - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let short = (lightness - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let on_screen = |channel: f32| channel.clamp(0.0, 1.0);
+    egui::Rgba::from_rgb(
+        on_screen(4.076_741_7 * long - 3.307_711_6 * medium + 0.230_969_93 * short),
+        on_screen(-1.268_438 * long + 2.609_757_4 * medium - 0.341_319_4 * short),
+        on_screen(-0.004_196_086 * long - 0.703_418_6 * medium + 1.707_614_7 * short),
+    )
+    .into()
+}
+
+/// Text that is neither the thing nor a label on it: an artist beside a
+/// title, a playlist beside the one being shown.
+pub fn soft() -> Color32 {
+    mix(text(), dim(), 0.6)
+}
+
 /// Sizes, in points. Small, and deliberately so: the browser's job is to fit a
 /// crate on the screen at once.
-pub const BODY: f32 = 13.0;
-pub const SMALL: f32 = 11.5;
-/// The all-caps labels over each pane.
-pub const LABEL: f32 = 10.0;
-pub const HEADING: f32 = 15.0;
+pub const BODY: f32 = 13.5;
+pub const SMALL: f32 = 12.0;
+/// The label over each pane.
+pub const LABEL: f32 = 12.0;
+pub const HEADING: f32 = 17.0;
 
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -460,19 +524,128 @@ pub fn sans(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
-/// A pane label: small, spaced, upper case, dim.
-///
-/// egui has no letter-spacing, so the spacing is put in by hand. It is what
-/// makes a ten-point label read as a label rather than as small text.
-pub fn label_text(text: &str) -> String {
-    let mut out = String::new();
-    for (index, ch) in text.to_uppercase().chars().enumerate() {
-        if index > 0 {
-            out.push('\u{2009}');
-        }
-        out.push(ch);
+/// The names the bundled faces go by inside egui.
+const PLEX: &str = "IBM Plex Sans";
+const MEDIUM: &str = "IBM Plex Sans Medium";
+const TITLE: &str = "IBM Plex Sans Condensed SemiBold";
+const ICONS: &str = "Phosphor";
+
+/// The next weight up, for a name standing among things said about it.
+pub fn medium(size: f32) -> FontId {
+    face(size, MEDIUM)
+}
+
+/// The condensed cut, for the largest things on the screen: what is on the
+/// deck, its readings, and the name of the list.
+pub fn title(size: f32) -> FontId {
+    face(size, TITLE)
+}
+
+/// The face that [`icon`] is drawn in.
+pub fn icons(size: f32) -> FontId {
+    face(size, ICONS)
+}
+
+fn face(size: f32, name: &str) -> FontId {
+    match FACES.with(Cell::get) {
+        true => FontId::new(size, FontFamily::Name(name.into())),
+        false => sans(size),
     }
-    out
+}
+
+thread_local! {
+    /// Whether the window being drawn on this thread has the bundled faces.
+    static FACES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Stands for as long as one window is being drawn. See [`faces`].
+pub struct Faces(bool);
+
+impl Drop for Faces {
+    fn drop(&mut self) {
+        FACES.with(|faces| faces.set(self.0));
+    }
+}
+
+/// Draw in the bundled faces until what this returns is dropped, if this
+/// window has them.
+///
+/// egui panics on a face it was not given, and a face installed now is not
+/// there until the next frame. Asked once a frame rather than assumed, so a
+/// pane drawn on its own, which is how most of the tests draw one, falls back
+/// to the plain face instead of taking the window down.
+pub fn faces(ctx: &egui::Context) -> Faces {
+    let bound = ctx
+        .fonts(|fonts| fonts.definitions().families.contains_key(&FontFamily::Name(TITLE.into())));
+    Faces(FACES.with(|faces| faces.replace(bound)))
+}
+
+/// A pane label: its first letter up, and the rest as it comes.
+///
+/// These used to be spaced capitals, which is a way of making ten-point type
+/// readable as a label. In a face with more than one weight, size and colour
+/// say it, and a word in lower case is read quicker than one spelt out.
+pub fn label_text(text: &str) -> String {
+    let mut rest = text.chars();
+    match rest.next() {
+        Some(first) => first.to_uppercase().chain(rest).collect(),
+        None => String::new(),
+    }
+}
+
+/// Icons, from Phosphor's regular set. Drawn as text in [`icons`].
+///
+/// The names are Phosphor's own, so that one can be looked up there.
+pub mod icon {
+    macro_rules! icons {
+        ($($name:ident = $mark:literal,)*) => {
+            $(pub const $name: &str = $mark;)*
+            /// Every icon here, for the test that they are all in the font.
+            #[cfg(test)]
+            pub(super) const ALL: &[(&str, &str)] = &[$((stringify!($name), $name),)*];
+        };
+    }
+
+    icons! {
+        ARROWS_IN_LINE_VERTICAL = "\u{e532}",
+        ARROWS_OUT_LINE_VERTICAL = "\u{e536}",
+        BOOKMARK_SIMPLE = "\u{e0ea}",
+        BROADCAST = "\u{e0f2}",
+        CARDS_THREE = "\u{ee50}",
+        CARET_DOWN = "\u{e136}",
+        CARET_RIGHT = "\u{e13a}",
+        CARET_UP = "\u{e13c}",
+        CIRCLE_NOTCH = "\u{eb44}",
+        COPY = "\u{e1ca}",
+        DOTS_THREE = "\u{e1fe}",
+        FILE_X = "\u{e23c}",
+        FOLDER = "\u{e24a}",
+        FOLDER_OPEN = "\u{e256}",
+        FOLDER_PLUS = "\u{e258}",
+        GEAR_SIX = "\u{e272}",
+        MAGIC_WAND = "\u{e6b6}",
+        MAGNIFYING_GLASS = "\u{e30c}",
+        METRONOME = "\u{ec8e}",
+        MUSIC_NOTES = "\u{e340}",
+        PAUSE = "\u{e39e}",
+        PLAY = "\u{e3d0}",
+        PLAYLIST = "\u{e6aa}",
+        PLUS = "\u{e3d4}",
+        QUESTION = "\u{e3e8}",
+        RECORD = "\u{e3ee}",
+        REPEAT = "\u{e3f6}",
+        SIDEBAR_SIMPLE = "\u{ec24}",
+        SPEAKER_HIGH = "\u{e44a}",
+        SPEAKER_NONE = "\u{e44e}",
+        TERMINAL_WINDOW = "\u{eae8}",
+        TRAY = "\u{e4aa}",
+        USB = "\u{e956}",
+        VINYL_RECORD = "\u{ecac}",
+        WARNING = "\u{e4e0}",
+        WARNING_CIRCLE = "\u{e4e2}",
+        WAVE_SINE = "\u{ea9a}",
+        X = "\u{e4f6}",
+    }
 }
 
 /// Verified.
@@ -490,7 +663,6 @@ pub const WARN: &str = "⚠";
 /// A loop: on a hot cue that is one, and on the transport while one plays.
 pub const LOOP: &str = "↻";
 
-/// Apply the palette to a context. Called once, at startup.
 /// How long the pointer has to rest on a control before its help appears.
 ///
 /// Set every frame rather than once: it is a setting somebody can move while
@@ -511,18 +683,71 @@ pub fn help_delay(ctx: &egui::Context, milliseconds: u32) {
     });
 }
 
-pub fn install(ctx: &egui::Context) {
-    // The proportional face carries Latin and very little else — a tick, an
-    // arrow or a folder marker drawn in it comes out as an empty box. The
-    // monospace face has all of them, so it goes on the end of the proportional
-    // fallback chain: text still sets in Ubuntu, and symbols still appear.
+/// The faces this window draws in, over the ones egui comes with.
+///
+/// IBM Plex Sans because it was drawn for reading data at small sizes: its
+/// figures are all one width, so a column of tempos lines up without being set
+/// in a typewriter face, and its zero cannot be taken for a letter. Bundled
+/// rather than asked of the machine, so the window is the same picture on all
+/// three.
+///
+/// It carries no arrows, ticks or symbols, and an arrow or a folder marker
+/// drawn in a face without one comes out as an empty box. So the faces egui
+/// brings stay behind it, the monospace one first because it has the most of
+/// them: text sets in Plex, and symbols still appear.
+fn faces_of_the_window() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    if let Some(proportional) = fonts.families.get_mut(&FontFamily::Proportional) {
-        if !proportional.iter().any(|name| name == "Hack") {
-            proportional.insert(1, "Hack".to_owned());
-        }
+    let behind = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut add = |name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
+    };
+    add(PLEX, include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"));
+    add(MEDIUM, include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"));
+    add(TITLE, include_bytes!("../assets/fonts/IBMPlexSansCondensed-SemiBold.ttf"));
+    add(ICONS, include_bytes!("../assets/fonts/Phosphor.ttf"));
+
+    for (family, first) in [
+        (FontFamily::Proportional, PLEX),
+        (FontFamily::Name(MEDIUM.into()), MEDIUM),
+        (FontFamily::Name(TITLE.into()), TITLE),
+        (FontFamily::Name(ICONS.into()), ICONS),
+    ] {
+        let mut chain = vec![first.to_owned(), "Hack".to_owned()];
+        chain.extend(behind.iter().filter(|name| *name != "Hack").cloned());
+        fonts.families.insert(family, chain);
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// How round the corners of a sheet are.
+const SHEET_CORNER: u8 = 10;
+
+/// Only what floats casts a shadow, because only that has something under it:
+/// a menu over the list, a sheet over the window.
+fn shadow(offset: i8, blur: u8, alpha: u8) -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, offset],
+        blur,
+        spread: 0,
+        color: Color32::from_black_alpha(alpha),
+    }
+}
+
+/// What a sheet stands on. The colour of the window it is over, so that what is
+/// on it is read the same way, and lifted off that by its edge and its shadow.
+pub fn sheet() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(booth())
+        .stroke(egui::Stroke::new(1.0_f32, raised(0.14)))
+        .corner_radius(SHEET_CORNER)
+        .shadow(shadow(14, 44, 150))
+        .inner_margin(egui::Margin::same(14))
+}
+
+/// Apply the palette and the faces to a context. Called at startup, and again
+/// when a scheme is chosen.
+pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(faces_of_the_window());
 
     let mut style = (*ctx.style()).clone();
 
@@ -545,14 +770,17 @@ pub fn install(ctx: &egui::Context) {
     visuals.dark_mode = !is_light();
     visuals.override_text_color = Some(text());
     visuals.panel_fill = booth();
-    visuals.window_fill = booth();
+    // Menus and help, which open over whatever is there and have to be told
+    // from it. The sheets bring a frame of their own.
+    visuals.window_fill = booth_2();
     visuals.extreme_bg_color = booth_2();
     visuals.faint_bg_color = booth_2();
-    visuals.window_stroke = egui::Stroke::new(1.0_f32, rule());
+    let edge = egui::Stroke::new(1.0_f32, raised(0.14));
+    visuals.window_stroke = edge;
 
-    // Nothing is rounded except by a point, and nothing casts a shadow. The
-    // panel edges are rules, so the widgets inside them should not compete.
-    let radius = egui::CornerRadius::same(2);
+    // No rounder than this: a tick box is fourteen points across, and with
+    // corners of six it is a radio button.
+    let radius = egui::CornerRadius::same(4);
     for widget in [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
@@ -561,25 +789,34 @@ pub fn install(ctx: &egui::Context) {
         &mut visuals.widgets.open,
     ] {
         widget.corner_radius = radius;
-        widget.bg_stroke = egui::Stroke::new(1.0_f32, rule());
+        widget.bg_stroke = edge;
         widget.fg_stroke = egui::Stroke::new(1.0_f32, text());
     }
     visuals.widgets.noninteractive.bg_fill = booth();
     visuals.widgets.noninteractive.weak_bg_fill = booth();
+    // The rules between things, which divide and should not be looked at.
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, rule());
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, dim());
-    visuals.widgets.inactive.bg_fill = booth_2();
-    visuals.widgets.inactive.weak_bg_fill = booth_2();
-    visuals.widgets.hovered.bg_fill = rule();
-    visuals.widgets.hovered.weak_bg_fill = rule();
-    visuals.widgets.active.bg_fill = rule();
-    visuals.widgets.active.weak_bg_fill = rule();
+    // The weak one is a button's, and the other a tick box's, which is all
+    // there is of it in a menu: egui takes the edges off everything there.
+    visuals.widgets.inactive.bg_fill = raised(0.18);
+    visuals.widgets.inactive.weak_bg_fill = raised(0.08);
+    for widget in
+        [&mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open]
+    {
+        widget.bg_fill = raised(0.26);
+        widget.weak_bg_fill = raised(0.15);
+    }
     visuals.selection.bg_fill = amber().gamma_multiply(0.30);
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, text());
-    visuals.window_shadow = egui::epaint::Shadow::NONE;
-    visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    visuals.window_shadow = shadow(14, 44, 150);
+    visuals.popup_shadow = shadow(8, 24, 120);
+    visuals.window_corner_radius = egui::CornerRadius::same(SHEET_CORNER);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
 
     style.spacing.item_spacing = egui::vec2(8.0, 4.0);
-    style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+    style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.window_margin = egui::Margin::same(0);
     style.spacing.interact_size.y = 18.0;
 
@@ -591,12 +828,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pane_label_is_spaced_upper_case() {
-        assert_eq!(
-            label_text("Collection"),
-            "C\u{2009}O\u{2009}L\u{2009}L\u{2009}E\u{2009}C\u{2009}T\u{2009}I\u{2009}O\u{2009}N"
-        );
+    fn a_pane_label_starts_with_a_capital_and_is_otherwise_left_alone() {
+        assert_eq!(label_text("break"), "Break");
+        assert_eq!(label_text("Player settings"), "Player settings");
         assert_eq!(label_text(""), "");
+    }
+
+    fn bundled(name: &str) -> egui::FontData {
+        let fonts = faces_of_the_window();
+        fonts.font_data.get(name).map(|data| (**data).clone()).expect("the face is bundled")
+    }
+
+    #[test]
+    fn every_icon_is_in_the_icon_font() {
+        // A code point typed in wrong is an empty box, or somebody else's
+        // picture, and neither shows until the control it is on is looked at.
+        let data = bundled(ICONS);
+        let face = ttf_parser::Face::parse(data.font.as_ref(), 0).expect("Phosphor should parse");
+        let mut seen = std::collections::HashMap::new();
+        for (name, mark) in icon::ALL {
+            let mut chars = mark.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else {
+                panic!("{name} is not one character");
+            };
+            assert!(face.glyph_index(ch).is_some(), "{name} is not in the icon font");
+            if let Some(other) = seen.insert(ch, name) {
+                panic!("{name} and {other} are the same icon");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_figures_lines_up_without_a_typewriter_face() {
+        for name in [PLEX, MEDIUM, TITLE] {
+            let data = bundled(name);
+            let face = ttf_parser::Face::parse(data.font.as_ref(), 0).expect("Plex should parse");
+            let wide = |ch| face.glyph_hor_advance(face.glyph_index(ch).expect("a figure"));
+            assert!(('1'..='9').all(|ch| wide(ch) == wide('0')), "{name} has uneven figures");
+        }
+    }
+
+    #[test]
+    fn a_window_without_the_bundled_faces_is_drawn_in_the_plain_one() {
+        // Naming a face egui was not given is a panic rather than a fallback,
+        // so what decides is whether this window has them.
+        let ctx = egui::Context::default();
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let _faces = faces(ctx);
+                asked.push(title(20.0));
+                ctx.debug_painter().text(
+                    egui::Pos2::ZERO,
+                    egui::Align2::LEFT_TOP,
+                    icon::PLAY,
+                    icons(20.0),
+                    text(),
+                );
+                install(ctx);
+            });
+        }
+        assert_eq!(asked[0], sans(20.0), "the first frame has egui's faces only");
+        assert_eq!(asked[1].family, FontFamily::Name(TITLE.into()));
+        assert_eq!(title(20.0), sans(20.0), "nothing is left behind for whoever draws next");
+    }
+
+    #[test]
+    fn a_chosen_row_stands_out_more_than_one_the_pointer_is_on() {
+        for scheme in SCHEMES {
+            use_scheme(scheme.name);
+            let from_ground = |color| (brightness(color) - brightness(booth())).abs();
+            assert!(from_ground(hovered()) > 0.0, "{}", scheme.name);
+            assert!(from_ground(chosen()) > from_ground(hovered()), "{}", scheme.name);
+        }
+        use_scheme("booth");
     }
 
     #[test]

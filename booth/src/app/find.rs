@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! Find missing files: one folder, searched for the files of tracks the
 //! collection has lost track of.
 //!
@@ -60,47 +62,50 @@ impl App {
             .size(theme::LABEL)
             .color(theme::dim())
             .strong();
-        ui.menu_button(name, |ui| {
-            if ui
-                .button("Find missing files\u{2026}")
+        ui.menu_button(name, |ui| self.find_missing_items(ui))
+            .response
+            .on_hover_text("Find files that have moved, or see which tracks have none.");
+    }
+
+    /// What that menu has in it, whichever button opened it.
+    pub(super) fn find_missing_items(&mut self, ui: &mut Ui) {
+        if ui
+            .button("Find missing files\u{2026}")
+            .on_hover_text(
+                "Look in one folder, and the folders inside it, for the files of tracks \
+                 whose file is not where the collection says.",
+            )
+            .clicked()
+        {
+            self.open_find();
+            ui.close();
+        }
+        // Here rather than in the menu that adds music: it mends tracks
+        // already in the collection.
+        if ui
+            .button("Missing tracks\u{2026}")
+            .on_hover_text(
+                "Tracks with no file on this computer \u{2014} moved, deleted, or on a \
+                 drive that is not plugged in \u{2014} most played first, with where to \
+                 find each or buy it again.",
+            )
+            .clicked()
+        {
+            self.look_for_files(job::Looking::Missing);
+            ui.close();
+        }
+        if self.streamed > 0
+            && ui
+                .button("Streamed tracks\u{2026}")
                 .on_hover_text(
-                    "Look in one folder, and the folders inside it, for the files of tracks \
-                     whose file is not where the collection says.",
+                    "Tracks that were only ever streamed, so there was never a file to \
+                     lose, with where to buy each.",
                 )
                 .clicked()
-            {
-                self.open_find();
-                ui.close();
-            }
-            // Here rather than in the menu that adds music: it mends tracks
-            // already in the collection.
-            if ui
-                .button("Missing tracks\u{2026}")
-                .on_hover_text(
-                    "Tracks with no file on this computer \u{2014} moved, deleted, or on a \
-                     drive that is not plugged in \u{2014} most played first, with where to \
-                     find each or buy it again.",
-                )
-                .clicked()
-            {
-                self.look_for_files(job::Looking::Missing);
-                ui.close();
-            }
-            if self.streamed > 0
-                && ui
-                    .button("Streamed tracks\u{2026}")
-                    .on_hover_text(
-                        "Tracks that were only ever streamed, so there was never a file to \
-                         lose, with where to buy each.",
-                    )
-                    .clicked()
-            {
-                self.look_for_files(job::Looking::Streamed);
-                ui.close();
-            }
-        })
-        .response
-        .on_hover_text("Find files that have moved, or see which tracks have none.");
+        {
+            self.look_for_files(job::Looking::Streamed);
+            ui.close();
+        }
     }
 
     /// Open the dialog, and ask in the background which tracks have no file.

@@ -126,6 +126,12 @@ impl Column {
         }
     }
 
+    /// Whether what is in it is set against its right edge, as a column of
+    /// figures that are compared with each other is.
+    fn to_the_right(self) -> bool {
+        matches!(self, Column::Order | Column::Bpm | Column::Length)
+    }
+
     /// Whether the column gives and takes width as the list changes size.
     ///
     /// The ones that hold names do: a name cut short still says most of what
@@ -437,7 +443,7 @@ impl Layout {
             .map(|s| (s.column, s.width))
             .collect();
         if shown.is_empty() {
-            return Widths { shown, away: Vec::new() };
+            return Widths { shown, away: Vec::new(), inset: 0.0 };
         }
         let mut away: Vec<(Column, f32)> = Vec::new();
         // Give long titles priority in the space between the side panels.
@@ -494,7 +500,7 @@ impl Layout {
                 *width *= scale;
             }
         }
-        Widths { shown, away }
+        Widths { shown, away, inset: 0.0 }
     }
 }
 
@@ -557,6 +563,14 @@ impl Sort {
         Self { column: Column::Order, descending: false }
     }
 
+    /// The same mark from the window's own icons.
+    fn caret(self) -> &'static str {
+        match self.descending {
+            true => theme::icon::CARET_DOWN,
+            false => theme::icon::CARET_UP,
+        }
+    }
+
     /// The mark next to the column being sorted by.
     pub fn arrow(self) -> &'static str {
         match self.descending {
@@ -575,9 +589,17 @@ pub struct Widths {
     shown: Vec<(Column, f32)>,
     /// The columns that are turned on and that there is no room for.
     away: Vec<(Column, f32)>,
+    /// How far in from the edge of the list the first column starts. The line
+    /// itself does not: a chosen row is lit from one side to the other.
+    inset: f32,
 }
 
 impl Widths {
+    /// The same columns, this far in.
+    pub fn inset(self, inset: f32) -> Self {
+        Self { inset, ..self }
+    }
+
     fn stacked_artist(&self) -> bool {
         self.away.iter().any(|(column, _)| *column == Column::Artist)
     }
@@ -588,9 +610,9 @@ impl Widths {
 
     pub fn row_height(&self) -> f32 {
         if self.stacked_artist() {
-            41.0
+            44.0
         } else if self.previews() {
-            33.0
+            37.0
         } else {
             19.0
         }
@@ -610,8 +632,12 @@ impl Widths {
     }
 }
 
-const ART: f32 = 28.0;
-const ART_SPACE: f32 = ART + 10.0;
+/// The sleeve on a row, and the room it takes with the gap after it.
+const ART: f32 = 30.0;
+const ART_SPACE: f32 = ART + 14.0;
+/// Between the end of a number set to the right of its column and the start of
+/// the next column.
+const AFTER_NUMBER: f32 = 14.0;
 /// How far a stem companion is indented.
 const INDENT: f32 = 14.0;
 /// The strip at the front of the first column that holds a kit's arrow.
@@ -649,9 +675,11 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
     // under it get: a header that ran on across the scroll bar's gutter would
     // put its rule and its hit areas a few points past where the row below
     // ends, and the last column's name would answer for a strip of nothing.
-    let height = if widths.previews() { 25.0 } else { 18.0 };
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(widths.total(), height), Sense::click());
+    let roomy = widths.previews();
+    let height = if roomy { 27.0 } else { 18.0 };
+    let (whole, response) =
+        ui.allocate_exact_size(Vec2::new(widths.inset + widths.total(), height), Sense::click());
+    let rect = whole.with_min_x(whole.left() + widths.inset);
 
     // The boundaries first, so that the pointer belongs to whichever handle it
     // is over rather than to the column name behind it: a drag that sorted the
@@ -712,7 +740,7 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
         let combined = column == Column::Title && widths.stacked_artist();
         let on = sort.column == column || (combined && sort.column == Column::Artist);
         let mut lead = if at == 0 { TWISTY } else { 0.0 };
-        if column == Column::Title && widths.previews() && width - lead >= ART_SPACE + MIN_WIDTH {
+        if column == Column::Title && roomy && width - lead >= ART_SPACE + MIN_WIDTH {
             lead += ART_SPACE;
         }
 
@@ -724,30 +752,58 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
             head.sorted = Some(if artist { Column::Artist } else { column });
         }
 
-        let color = if on { theme::amber() } else { theme::dim() };
         if over && column == Column::Energy {
-            response.clone().on_hover_text("Click to sort. Right-click to choose Mixed In Key or Booth for the meter and energy searches.");
-        }
-        let mut text = if combined {
-            "Title / Artist".to_string()
-        } else if widths.previews() {
-            if column == Column::Length { "Time" } else { column.name() }.to_string()
-        } else {
-            theme::label_text(column.name())
-        };
-        if on {
-            text.push(' ');
-            text.push_str(sort.arrow());
+            response.clone().on_hover_text(
+                "Click to sort. Right-click to choose Mixed In Key or Booth for the meter and \
+                 energy searches.",
+            );
         }
         // Cut at its own column, so that a narrow one's name does not run into
         // the next.
-        painter.with_clip_rect(area.intersect(rect)).text(
-            egui::pos2(x + lead, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            theme::sans(if widths.previews() { 12.0 } else { theme::LABEL }),
-            color,
-        );
+        let painter = painter.with_clip_rect(area.intersect(rect));
+        if roomy {
+            let name = match (combined, column) {
+                (true, _) => "Title / Artist",
+                (_, Column::Length) => "Time",
+                _ => column.name(),
+            };
+            // Lit and not amber: which column the list is sorted by is a fact
+            // about it, and amber is for what is waiting to be done.
+            let color = if on || over { theme::text() } else { theme::dim() };
+            let name = painter.layout_no_wrap(name.to_string(), theme::sans(12.0), color);
+            let last = at + 1 == shown.len();
+            let mut at = match column.to_the_right() {
+                true => number_ends(x, width, last) - name.size().x,
+                false => x + lead,
+            };
+            let mark = theme::icons(10.0);
+            let mark = on.then(|| painter.layout_no_wrap(sort.caret().into(), mark, color));
+            // Before a name that is set to the right, so that sorting by a
+            // column does not move its name off its numbers.
+            if let Some(mark) = mark {
+                let after = match column.to_the_right() {
+                    true => at - mark.size().x - 3.0,
+                    false => at + name.size().x + 5.0,
+                };
+                let top = rect.center().y - mark.size().y / 2.0;
+                painter.galley(egui::pos2(after, top), mark, color);
+            }
+            at = at.max(x);
+            painter.galley(egui::pos2(at, rect.center().y - name.size().y / 2.0), name, color);
+        } else {
+            let mut text = theme::label_text(column.name());
+            if on {
+                text.push(' ');
+                text.push_str(sort.arrow());
+            }
+            painter.text(
+                egui::pos2(x + lead, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                theme::sans(theme::LABEL),
+                if on { theme::amber() } else { theme::dim() },
+            );
+        }
         x += width;
     }
 
@@ -762,8 +818,15 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
     }
     // Every boundary shows, faintly, because one that only appears under the
     // pointer is one nobody knows can be dragged. The one it is on lights up.
-    for (grip, lit) in grips {
-        let (inset, color) = if lit { (0.0, theme::amber()) } else { (4.0, theme::rule()) };
+    // Where the names have room around them, not until the pointer is on the
+    // header, which is as near as anybody gets to dragging one by accident.
+    let near = on_a_grip || pointer.is_some();
+    for (grip, lit) in grips.into_iter().filter(|_| near || !roomy) {
+        let (inset, color) = match (lit, roomy) {
+            (true, false) => (0.0, theme::amber()),
+            (true, true) => (4.0, theme::text()),
+            (false, _) => (if roomy { 8.0 } else { 4.0 }, theme::rule()),
+        };
         // At the end of its column rather than on the first letter of the next.
         let x = grip.center().x - 4.0;
         painter.line_segment(
@@ -771,8 +834,11 @@ pub fn header_row(ui: &mut Ui, layout: &mut Layout, widths: &Widths, sort: Sort)
             egui::Stroke::new(1.0_f32, color),
         );
     }
-    painter.line_segment(
-        [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
+    // Under the names and no further, except where the rows run on past the
+    // columns to the edge of the list.
+    let to = if widths.inset > 0.0 { ui.max_rect().right() } else { rect.right() };
+    ui.painter().line_segment(
+        [egui::pos2(whole.left(), rect.bottom()), egui::pos2(to, rect.bottom())],
         egui::Stroke::new(1.0_f32, theme::rule()),
     );
 
@@ -799,7 +865,8 @@ fn columns_menu(response: &egui::Response, layout: &mut Layout, widths: &Widths,
             let mut on = slot.shown;
             // Said here because this is where somebody looks for a column that
             // is not there, and a bare tick beside it would be a riddle.
-            let no_room = slot.column != Column::Artist && widths.away.iter().any(|(column, _)| *column == slot.column);
+            let no_room = slot.column != Column::Artist
+                && widths.away.iter().any(|(column, _)| *column == slot.column);
             let name = match no_room {
                 true => format!("{} (no room)", slot.column.name()),
                 false => slot.column.name().to_string(),
@@ -1107,7 +1174,8 @@ pub fn row(
     // folder to look in it is not choosing the folder.
     let fold = matches!(branch, Branch::Closed | Branch::Open).then(|| {
         let open = branch == Branch::Open;
-        let target = Rect::from_min_size(rect.left_top(), Vec2::new(TWISTY, rect.height()));
+        let corner = egui::pos2(rect.left() + widths.inset, rect.top());
+        let target = Rect::from_min_size(corner, Vec2::new(TWISTY, rect.height()));
         let fold = ui.interact(target, ui.id().with(("fold", track.id)), Sense::click());
         let what = if open { "Hide" } else { "Show" };
         fold.widget_info(|| {
@@ -1123,22 +1191,25 @@ pub fn row(
     let painter = ui.painter_at(rect);
 
     let hovered = response.hovered() || fold.as_ref().is_some_and(|fold| fold.hovered());
-    if selected {
-        let tint = if widths.previews() { theme::text() } else { theme::amber() };
-        painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.14));
-        painter.rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
-            0.0,
-            theme::amber(),
-        );
-    } else if hovered {
-        painter.rect_filled(rect, 0.0, theme::booth_2());
+    let roomy = widths.previews();
+    match (selected, hovered) {
+        (true, _) if roomy => _ = painter.rect_filled(rect, 0.0, theme::chosen()),
+        (true, _) => {
+            painter.rect_filled(rect, 0.0, theme::amber().gamma_multiply(0.14));
+            painter.rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
+                0.0,
+                theme::amber(),
+            );
+        }
+        (false, true) => _ = painter.rect_filled(rect, 0.0, theme::hovered()),
+        (false, false) => {}
     }
     if let Some(fold) = &fold {
         let color = if fold.hovered() { theme::amber() } else { theme::dim() };
         twisty(&painter, fold.rect.center(), branch == Branch::Open, color);
     }
-    if !widths.previews() {
+    if !roomy {
         painter.line_segment(
             [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
             egui::Stroke::new(1.0_f32, theme::rule().gamma_multiply(0.55)),
@@ -1148,7 +1219,16 @@ pub fn row(
     // A companion is dim, and the whole line is dim rather than only its name:
     // it is one thing that belongs under another, not a track with a long title.
     let ink = if indented { theme::dim() } else { theme::text() };
-    let mut left = rect.left();
+    // Beside a title with some weight to it, everything else steps back, and
+    // comes forward again on the row that is being read.
+    let beside = match (roomy, selected, indented) {
+        (_, _, true) => theme::dim(),
+        (true, false, _) => theme::soft(),
+        _ => theme::text(),
+    };
+    let quiet = if selected && roomy { theme::text() } else { theme::dim() };
+    let last = widths.shown.len().saturating_sub(1);
+    let mut left = rect.left() + widths.inset;
 
     // Whichever columns are on, in whatever width they were left at. The row
     // walks the same list the header drew, so a column turned off here is a
@@ -1163,16 +1243,28 @@ pub fn row(
             _ => 0.0,
         };
         let (x, width) = (left + lead, full - lead);
+        // Every figure in the bundled face is as wide as every other, so a
+        // column of them lines up by its last one without a typewriter face.
+        let number = |content: &str, color: Color32| match roomy {
+            true => {
+                let font = theme::sans(theme::BODY);
+                let content = painter.layout_no_wrap(content.to_string(), font, color);
+                let from = number_ends(x, width, at == last) - content.size().x;
+                let top = rect.center().y - content.size().y / 2.0;
+                painter.galley(egui::pos2(from.max(x), top), content, color);
+            }
+            false => text(&painter, rect, x, width, content, color, true),
+        };
         match column {
             Column::Order => {
                 if let Some(at) = position {
-                    text(&painter, rect, x, width, &(at + 1).to_string(), theme::dim(), true);
+                    number(&(at + 1).to_string(), theme::dim());
                 }
             }
             Column::Artist if indented => {
                 text(&painter, rect, x, width, &format!("↳ {}", track.artist), ink, false);
             }
-            Column::Title if widths.previews() => {
+            Column::Title if roomy => {
                 let mut space = 0.0;
                 if width >= ART_SPACE + MIN_WIDTH {
                     space = ART_SPACE;
@@ -1184,45 +1276,40 @@ pub fn row(
                         if let Some(cover) = menu.cover {
                             egui::Image::new((cover, at.size())).corner_radius(3).paint_at(ui, at);
                         } else {
-                            painter.rect_filled(at, 3, theme::booth_2());
-                            painter.circle_stroke(
+                            // Filled, so that a row that is lit does not
+                            // show through it.
+                            painter.rect_filled(at, 3, theme::panel());
+                            painter.text(
                                 at.center(),
-                                9.0,
-                                egui::Stroke::new(1.0_f32, theme::rule()),
+                                egui::Align2::CENTER_CENTER,
+                                theme::icon::VINYL_RECORD,
+                                theme::icons(18.0),
+                                theme::dim().gamma_multiply(0.6),
                             );
-                            painter.circle_filled(at.center(), 3.0, theme::dim());
                         }
                     }
                 }
-                let name = written(column, track);
-                let split = if name.ends_with(')') {
-                    name.rfind(" (").unwrap_or(name.len())
-                } else {
-                    name.len()
-                };
+                let name = written(column, track, roomy);
+                let (name, version) = version_apart(&name);
                 let mut job = egui::text::LayoutJob::simple_singleline(
-                    name[..split].to_string(),
-                    theme::sans(14.0),
+                    name.to_string(),
+                    theme::medium(14.0),
                     ink,
                 );
-                job.append(
-                    &name[split..],
-                    0.0,
-                    egui::TextFormat::simple(theme::sans(theme::BODY), theme::dim()),
-                );
+                job.append(version, 0.0, egui::TextFormat::simple(theme::sans(14.0), theme::dim()));
                 job.wrap =
                     egui::text::TextWrapping::truncate_at_width((width - space - 12.0).max(0.0));
                 let galley = painter.layout_job(job);
                 let mut center = rect.center().y;
                 if widths.stacked_artist() {
-                    center -= 8.0;
+                    center -= 8.5;
                     text(
                         &painter,
-                        rect.translate(Vec2::new(0.0, 8.0)),
+                        rect.translate(Vec2::new(0.0, 9.0)),
                         x + space,
                         width - space,
                         &track.artist,
-                        theme::dim(),
+                        beside,
                         false,
                     );
                 }
@@ -1231,8 +1318,8 @@ pub fn row(
             Column::Preview => {
                 if let Some(texture) = menu.preview.filter(|_| width > 16.0) {
                     let at = Rect::from_min_size(
-                        egui::pos2(x, rect.center().y - 11.0),
-                        Vec2::new(width - 16.0, 22.0),
+                        egui::pos2(x, rect.center().y - 12.0),
+                        Vec2::new(width - 16.0, 24.0),
                     );
                     painter.image(
                         texture,
@@ -1244,33 +1331,37 @@ pub fn row(
                     text(&painter, rect, x, width, "—", theme::dim(), false);
                 }
             }
+            Column::Key if !indented && roomy => {
+                let color = key_color(&track.key).unwrap_or(ink);
+                let key = written(column, track, roomy);
+                let key = painter.layout_no_wrap(key, theme::medium(theme::BODY), color);
+                let top = rect.center().y - key.size().y / 2.0;
+                painter.galley(egui::pos2(x, top), key, color);
+            }
             Column::Key if !indented => {
                 let color = key_color(&track.key).unwrap_or(ink);
-                text(&painter, rect, x, width, &written(column, track), color, true);
+                text(&painter, rect, x, width, &written(column, track, roomy), color, true);
             }
-            Column::Genre | Column::Length if widths.previews() && !selected => {
-                text(
-                    &painter,
-                    rect,
-                    x,
-                    width,
-                    &written(column, track),
-                    theme::dim(),
-                    column == Column::Length,
-                );
+            Column::Artist | Column::Genre => {
+                text(&painter, rect, x, width, &written(column, track, roomy), beside, false);
             }
-            Column::Artist | Column::Title | Column::Genre => {
-                text(&painter, rect, x, width, &written(column, track), ink, false);
+            Column::Title => {
+                text(&painter, rect, x, width, &written(column, track, roomy), ink, false);
             }
+            Column::Length if roomy => number(&written(column, track, roomy), quiet),
             Column::Length | Column::Bpm | Column::Key => {
-                text(&painter, rect, x, width, &written(column, track), ink, true);
+                number(&written(column, track, roomy), ink);
             }
             // A companion carries the parent's grid, so it does not repeat its
             // energy: a second meter for the same record is a second thing to
             // read for nothing.
             Column::Energy => {
                 if !indented {
-                    meter(&painter, rect, x, width, menu.energy_scale, track, selected);
+                    let cell = Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(width, rect.height()),
+                    );
+                    meter(&painter, cell, menu.energy_scale, track, selected, roomy);
                 }
             }
             Column::Stems => {
@@ -1290,7 +1381,7 @@ pub fn row(
                         Some(_) => theme::alert(),
                         None => theme::dim(),
                     };
-                    text(&painter, rect, x, width, &written(column, track), color, false);
+                    text(&painter, rect, x, width, &written(column, track, roomy), color, false);
                 }
             }
             // The whole path from its beginning, which is the part that says
@@ -1520,14 +1611,27 @@ fn wheel(key: &str) -> u32 {
 
 /// Relative major and minor keys share a hue. The letter and number
 /// remain visible even when neighbouring colours are hard to distinguish.
-fn key_color(key: &str) -> Option<Color32> {
+pub(crate) fn key_color(key: &str) -> Option<Color32> {
+    key_color_on(key, theme::is_light())
+}
+
+/// The same for a ground that is not the scheme's own, as the deck's is not.
+pub(crate) fn key_color_on(key: &str, light: bool) -> Option<Color32> {
     let position = wheel(key);
     if position % 4 > 1 || !(1..=12).contains(&(position / 4)) {
         return None;
     }
-    let hue = ((position / 4 - 1) as f32 / 12.0 + 0.985).fract();
-    let (s, v) = if theme::is_light() { (0.85, 0.51) } else { (0.47, 1.0) };
-    Some(egui::ecolor::Hsva::new(hue, s, v, 1.0).into())
+    let hue = (position / 4 - 1) as f32 * 30.0 + 15.0;
+    // The major of a pair a little lighter than its minor: the same place on
+    // the wheel, and not the same key.
+    let major = position % 4 == 1;
+    let (lightness, strength) = match (light, major) {
+        (false, false) => (0.78, 0.13),
+        (false, true) => (0.86, 0.13),
+        (true, false) => (0.48, 0.13),
+        (true, true) => (0.56, 0.13),
+    };
+    Some(theme::by_eye(lightness, strength, hue))
 }
 
 /// The file a row plays from.
@@ -1556,14 +1660,39 @@ pub fn location_of(track: &Track) -> String {
     }
 }
 
+/// A track's name, and apart from it which version of it this is: "Nocturnes"
+/// and " (Extended Mix)". Most of a crate is Extended Mixes, and said as loudly
+/// as the name it is half of every line.
+///
+/// With one space between them however many the file has. Shops put two in
+/// about one title in twenty, and down a list that reads as a mistake here.
+pub(crate) fn version_apart(name: &str) -> (&str, &str) {
+    match name.ends_with(')').then(|| name.rfind(" (")).flatten() {
+        // Not a name that is nothing but a pair of brackets.
+        Some(at) if !name[..at].trim_end().is_empty() => (name[..at].trim_end(), &name[at..]),
+        _ => (name, ""),
+    }
+}
+
+/// Where a number set to the right of its column ends. The last column's end
+/// is the end of the list, and there is nothing after it to stand clear of.
+fn number_ends(x: f32, width: f32, last: bool) -> f32 {
+    x + width - if last { 0.0 } else { AFTER_NUMBER }
+}
+
 /// What a column writes on a track's line, and nothing for the ones that draw
 /// something or say where the track is.
-fn written(column: Column, track: &Track) -> String {
+///
+/// A tempo to one place where there is a deck above that has it to two: down a
+/// list it is read to find what will mix, and a tenth is as close as anybody
+/// reads it for that.
+fn written(column: Column, track: &Track, roomy: bool) -> String {
     let or_dash = |has: bool, text: String| if has { text } else { "—".to_string() };
     match column {
         Column::Artist => track.artist.clone(),
         Column::Title => format!("{}{}", track.browser_title(), track.role.suffix()),
         Column::Length => or_dash(track.duration_secs > 0.0, track.duration_text()),
+        Column::Bpm if roomy => or_dash(track.has_grid, format!("{:.1}", track.bpm)),
         Column::Bpm => or_dash(track.has_grid, format!("{:.2}", track.bpm)),
         Column::Key => or_dash(!track.key.is_empty(), track.key.clone()),
         Column::Genre => or_dash(!track.genre.is_empty(), track.genre.clone()),
@@ -1596,13 +1725,15 @@ pub fn fitting<'a>(
     // Only the ones with the most letters are measured. Letters differ in
     // width, so the widest is not always the longest, but it is among them,
     // and laying out a whole collection would hold the window up.
-    let mut longest: Vec<String> = tracks.map(|track| written(column, track)).collect();
+    let roomy = widths.previews();
+    let mut longest: Vec<String> = tracks.map(|track| written(column, track, roomy)).collect();
     longest.sort_by_cached_key(|text| std::cmp::Reverse(text.chars().count()));
     longest.truncate(50);
-    let artwork = widths.previews() && column == Column::Title;
+    let artwork = roomy && column == Column::Title;
     let font = match column.stretches() {
-        true if artwork => theme::sans(14.0),
+        true if artwork => theme::medium(14.0),
         true => theme::sans(theme::BODY),
+        false if roomy => theme::medium(theme::BODY),
         false => theme::mono(theme::SMALL),
     };
     let widest = longest
@@ -1613,7 +1744,7 @@ pub fn fitting<'a>(
     // rounding does not shave the last letter.
     let first = widths.iter().next().is_some_and(|(first, _)| first == column);
     let wide = widest
-        + 9.0
+        + if roomy && column.to_the_right() { AFTER_NUMBER + 1.0 } else { 9.0 }
         + if first { TWISTY } else { 0.0 }
         + if artwork { ART_SPACE + 4.0 } else { 0.0 };
     match column.stretches() {
@@ -1652,12 +1783,12 @@ fn text(
 fn meter(
     painter: &egui::Painter,
     rect: Rect,
-    x: f32,
-    width: f32,
     scale: EnergyScale,
     track: &Track,
     selected: bool,
+    roomy: bool,
 ) {
+    let (x, width) = (rect.left(), rect.width());
     let Some(level) = scale.rating(track) else {
         return text(painter, rect, x, width, "—", theme::dim(), true);
     };
@@ -1676,11 +1807,21 @@ fn meter(
                 ),
                 Vec2::new(pitch - gap, 10.0),
             );
-            painter.rect_filled(block, 1.0, if i < level { theme::amber() } else { theme::rule() });
+            painter.rect_filled(
+                block,
+                1.0,
+                if i < level { theme::amber() } else { theme::unlit() },
+            );
         }
         number += span + 4.0;
     }
     let ink = if selected { theme::amber() } else { theme::text() };
+    if roomy {
+        let level = painter.layout_no_wrap(level.to_string(), theme::medium(theme::BODY), ink);
+        let top = rect.center().y - level.size().y / 2.0;
+        painter.galley(egui::pos2(number + 4.0, top), level, ink);
+        return;
+    }
     text(painter, rect, number, width - (number - x), &level.to_string(), ink, true);
 }
 
@@ -2071,8 +2212,33 @@ mod tests {
         let sort = sort.clicked(Column::Length);
         assert_eq!(order(tracks.clone(), sort), ["two", "nine", "ten", "unknown"]);
         let written: Vec<String> =
-            tracks.iter().map(|track| written(Column::Length, track)).collect();
+            tracks.iter().map(|track| written(Column::Length, track, false)).collect();
         assert_eq!(written, ["9:00", "—", "10:05", "2:02"]);
+    }
+
+    #[test]
+    fn no_key_stands_out_from_the_rest_and_the_two_of_a_pair_are_told_apart() {
+        for light in [false, true] {
+            let of = |key: &str| theme::brightness(key_color_on(key, light).unwrap());
+            for letter in ["A", "B"] {
+                let all: Vec<f32> = (1..=12).map(|n| of(&format!("{n}{letter}"))).collect();
+                let (least, most) = (
+                    all.iter().copied().fold(f32::INFINITY, f32::min),
+                    all.iter().copied().fold(0.0, f32::max),
+                );
+                assert!(most / least < 1.35, "{letter}, light {light}: {all:?}");
+            }
+            assert!((1..=12).all(|n| of(&format!("{n}B")) > of(&format!("{n}A"))));
+        }
+        assert_eq!(key_color_on("Am", false), None);
+    }
+
+    #[test]
+    fn a_version_is_said_after_one_space_however_many_the_file_has() {
+        assert_eq!(version_apart("Desert  (Original Mix)"), ("Desert", " (Original Mix)"));
+        assert_eq!(version_apart("Desert (Original Mix)"), ("Desert", " (Original Mix)"));
+        assert_eq!(version_apart("Desert"), ("Desert", ""));
+        assert_eq!(version_apart("  (Untitled)"), ("  (Untitled)", ""));
     }
 
     #[test]

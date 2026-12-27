@@ -1,3 +1,5 @@
+// Modified by itsjkb on 26 December 2026. Changed from jwilkins/booth; see the git history.
+
 //! The program: read any paths named on the command line, then show the window.
 
 #![windows_subsystem = "windows"]
@@ -51,17 +53,45 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([900.0, 560.0])
-            .with_title("Booth"),
-        ..Default::default()
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size(opens_at())
+        .with_min_inner_size([900.0, 560.0])
+        .with_title("Booth");
+    // On a Mac the window is drawn to its very top, behind its three buttons,
+    // because that is where the sleeve is. A bar of the system's grey over it
+    // would be the first thing anybody saw. Nowhere else: a title bar is the
+    // desktop's to draw there, and the buttons would go with it.
+    let to_the_top = cfg!(target_os = "macos");
+    let viewport = match to_the_top {
+        true => viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false),
+        false => viewport,
     };
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     eframe::run_native(
         "Booth",
         options,
-        Box::new(|cc| Ok(Box::new(booth::app::App::new(cc, files)))),
+        Box::new(move |cc| {
+            Ok(Box::new(booth::app::App::new(cc, files).with_own_title_bar(to_the_top)))
+        }),
     )
+}
+
+/// How large the window opens: enough for the deck, a sidebar and thirty rows
+/// at the sizes they are meant to be seen at. A smaller screen gives it what it
+/// has.
+fn opens_at() -> [f32; 2] {
+    // The layout check photographs the window at more sizes than this one.
+    #[cfg(feature = "screenshot")]
+    if let Ok(size) = std::env::var("BOOTH_WINDOW") {
+        if let Some((wide, tall)) = size.split_once('x') {
+            if let (Ok(wide), Ok(tall)) = (wide.parse(), tall.parse()) {
+                return [wide, tall];
+            }
+        }
+    }
+    [1440.0, 900.0]
 }
