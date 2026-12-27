@@ -995,6 +995,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_known_about_a_file_is_left_out_and_not_said_to_be_nought() {
+        for (classic, bare, whole_of_it) in [
+            (false, "FLAC", "FLAC, 44.1 kHz, 40.0 MB"),
+            (true, "5:00 · flac", "5:00 · flac · 44.1 kHz · 40.0 MB"),
+        ] {
+            let mut app = window("file", 1);
+            app.config.show_inspector = true;
+            app.config.classic_layout = classic;
+            let mut harness = whole(app, vec2(1440.0, 900.0));
+            harness.get_by_label(bare);
+            let track = &mut harness.state_mut().library.tracks[0];
+            (track.sample_rate, track.bytes) = (44_100, 40 * 1024 * 1024);
+            harness.run_steps(2);
+            harness.get_by_label(whole_of_it);
+        }
+    }
+
+    #[test]
     fn the_details_open_beside_the_list_and_stay_open() {
         let mut harness = whole(window("details", 3), vec2(1440.0, 900.0));
         assert!(harness.query_by_role_and_label(Role::TextInput, "Title").is_none());

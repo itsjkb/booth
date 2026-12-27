@@ -11362,23 +11362,26 @@ impl App {
             }
 
             ui.add_space(10.0);
-            let rate = track.sample_rate as f64 / 1000.0;
-            let size = sync::bytes(track.bytes);
+            // Only what is known. A track from rekordbox comes in without the
+            // size of its file, and until it is analysed without how it was
+            // sampled, and "0 B" is an answer to neither.
+            let mut file = Vec::new();
+            if track.sample_rate > 0 {
+                file.push(format!("{} kHz", track.sample_rate as f64 / 1000.0));
+            }
+            if track.bytes > 0 {
+                file.push(sync::bytes(track.bytes));
+            }
             if beside {
-                let format = track.format.to_uppercase();
+                file.insert(0, track.format.to_uppercase());
                 detail(ui, "Length", &track.duration_text(), true);
-                detail(ui, "File", &format!("{format}, {rate} kHz, {size}"), true);
+                detail(ui, "File", &file.join(", "), true);
                 detail(ui, "Folder", &folder_of(&track.path), true)
                     .on_hover_text(track.path.display().to_string());
             } else {
+                file.splice(..0, [track.duration_text(), track.format.clone()]);
                 ui.label(
-                    RichText::new(format!(
-                        "{} · {} · {rate} kHz · {size}",
-                        track.duration_text(),
-                        track.format,
-                    ))
-                    .font(theme::mono(10.0))
-                    .color(theme::dim()),
+                    RichText::new(file.join(" · ")).font(theme::mono(10.0)).color(theme::dim()),
                 );
                 ui.label(
                     RichText::new(track.path.display().to_string())
