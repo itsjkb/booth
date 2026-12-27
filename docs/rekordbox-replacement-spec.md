@@ -1040,6 +1040,12 @@ about the music and lying about the drive.
   machine with no sound card still gets a library — the transport says so and everything
   else works.
 
+- **`heard.rs`** — how far the deck has got is not what is heard. The sound device is late,
+  by 41 to 52 ms on a laptop's own speakers, and a playhead that does not allow for it puts
+  a cue set by ear that far off its beat. So each buffer leaves a note of when it goes out,
+  the device is asked how long it takes from there, and what is heard is worked back from
+  the two, through loops and jumps.
+
 - **Stems, in the window.** `S` on a selection queues the separation; companion rows
   appear beneath their parents in the browser and on the drive, and play. One row per
   part the separator writes, rather than per combination a DJ might want: a summed

@@ -38,6 +38,9 @@ pub(super) struct Deck {
     behind: Option<Arc<preview::Pictures>>,
     measured: Option<Measured>,
     pub(super) clock: Clock,
+    /// Where the playhead was last put by the music, and where the pictures are
+    /// to have it: see [`App::drawn_playhead`].
+    pub(super) shown: Option<(u32, u32)>,
     /// How loud it was before it was silenced.
     loud: f32,
 }
@@ -49,6 +52,7 @@ impl Default for Deck {
             behind: None,
             measured: None,
             clock: Clock::default(),
+            shown: None,
             loud: 1.0,
         }
     }
@@ -69,10 +73,11 @@ const COLUMNS: usize = 2000;
 /// Where the music is in between the moments the sound card says so.
 ///
 /// It says so once a buffer, which is every eleven to twenty-three
-/// milliseconds, and a window that draws every sixteen then moves the record
-/// by nothing, by one step or by two. On a playhead crossing a still picture
-/// nobody would see it. On a picture crossing a still playhead it is a judder
-/// from edge to edge.
+/// milliseconds, and how good its word is for the moments between is up to the
+/// device. Where it is no good a window that draws every sixteen moves the
+/// record by nothing, by one step or by two. On a playhead crossing a still
+/// picture nobody would see it. On a picture crossing a still playhead it is a
+/// judder from edge to edge.
 #[derive(Default)]
 pub(super) struct Clock {
     /// When it was last read, and what it said.
@@ -1358,6 +1363,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picture_has_the_playhead_where_it_will_be_heard_until_somebody_moves_it() {
+        let mut app = kicks("shown", GIVEN[0]);
+        let track = app.library.tracks[0].clone();
+        let drawn_at = |app: &App, secs: f64| {
+            let picture = app.picture(&track, &[], app.config.deck_paint, wave::Zoom::default());
+            let at = f64::from(picture.position.unwrap()) * picture.duration_secs;
+            assert!((at - secs).abs() < 1e-3, "drawn at {at} s, for {secs}");
+        };
+        app.playhead_ms = Some(40_000);
+        drawn_at(&app, 40.0);
+        app.deck.shown = Some((40_000, 40_033));
+        drawn_at(&app, 40.033);
+        // Pressed somewhere else, in the frame that is being drawn.
+        app.playhead_ms = Some(60_000);
+        drawn_at(&app, 60.0);
     }
 
     #[test]
