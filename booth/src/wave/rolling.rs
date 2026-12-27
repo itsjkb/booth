@@ -234,6 +234,7 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>, height: f32, ceiling: f32, without
         let flag = flags.iter().rev().find(|flag| flag.rect.contains(at)).map(|flag| flag.cue);
         flag.or_else(|| cue_under(at, rect, wave))
     };
+    let let_go = let_go(ui, &response);
     let held = dragged_cue(ui, &response, under);
     if response.drag_started() && held.is_some() {
         ui.data_mut(|data| data.insert_temp(frozen, view.start));
@@ -255,13 +256,17 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>, height: f32, ceiling: f32, without
     beat_marks(&painter, rect, wave);
     running_loop(&painter, rect, wave);
     cues(&painter, rect, wave, &flags, held);
-    playhead(&painter, rect, wave, wave.position.unwrap_or(0.0));
-
     let on = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos())
         .and_then(under)
         .filter(|_| held.is_none());
+    if let Some(at) = response.hover_pos().filter(|_| on.is_none() && !response.dragged()) {
+        landing(&painter, rect, wave, at.x);
+    }
+    going_to(&painter, rect, wave);
+    playhead(&painter, rect, wave, wave.position.unwrap_or(0.0));
+
     ui.ctx().set_cursor_icon(match (held.or(on), response.dragged(), response.hovered()) {
         (Some(_), _, _) => CursorIcon::ResizeHorizontal,
         (None, true, _) => CursorIcon::Grabbing,
@@ -290,6 +295,7 @@ pub fn show(ui: &mut Ui, wave: &Waveform<'_>, height: f32, ceiling: f32, without
         }),
     };
     let touched = match touched {
+        None if let_go => Some(Touched::LetGo),
         None if along != 0.0 => Some(Touched::Scrubbed(at_ms(position - along))),
         touched => touched,
     };
@@ -400,6 +406,9 @@ fn bars(rect: Rect, wave: &Waveform<'_>, ceiling: f32, scale: f32, across: i64) 
     mesh
 }
 
+/// How close two lines can be and still be lines, in points.
+const CLOSEST: f32 = 9.0;
+
 /// How many beats apart the lines are drawn, so that they stay lines.
 ///
 /// Whole bars, then phrases of four and sixteen bars, as the view widens: the
@@ -407,7 +416,7 @@ fn bars(rect: Rect, wave: &Waveform<'_>, ceiling: f32, scale: f32, across: i64) 
 fn beats_apart(per_beat: f32) -> usize {
     [1, BEATS_PER_BAR, 4 * BEATS_PER_BAR, 16 * BEATS_PER_BAR]
         .into_iter()
-        .find(|beats| per_beat * *beats as f32 >= 9.0)
+        .find(|beats| per_beat * *beats as f32 >= CLOSEST)
         .unwrap_or(64 * BEATS_PER_BAR)
 }
 
@@ -450,10 +459,25 @@ fn upright(painter: &egui::Painter, x: f32, wide: f32, from: f32, to: f32, color
 
 /// The grid, behind the music: enough to see that a passage is on it, and out
 /// of the way of the passage.
+///
+/// With the lines between the beats as well where things are being put on them,
+/// and where there is room for them to be lines.
 fn grid_behind(painter: &egui::Painter, rect: Rect, wave: &Waveform<'_>) {
+    let parts = wave.snapping.map_or(1, crate::snap::Step::parts);
+    let per_part = per_beat(rect, wave) / parts as f32;
     for (at, x) in beats_in_view(rect, wave, beats_apart(per_beat(rect, wave))) {
         let alpha = if at % BEATS_PER_BAR == 0 { 43 } else { 16 };
         upright(painter, x, 1.0, rect.top(), rect.bottom(), Color32::from_white_alpha(alpha));
+        if per_part >= CLOSEST {
+            // From this beat to the next: a grid that bends has its own
+            // distance between every two.
+            let next = wave.beat_ms.get(at + 1).map_or(x, |next| cue_x(rect, wave, *next));
+            for part in 1..parts {
+                let x = x + (next - x) * part as f32 / parts as f32;
+                let faint = Color32::from_white_alpha(9);
+                upright(painter, x, 1.0, rect.top(), rect.bottom(), faint);
+            }
+        }
     }
 }
 
@@ -590,7 +614,8 @@ const LETTERS: f32 = 9.0;
 ///
 /// `levels` is from [`across_the_record`]. `view` is what the panel above it
 /// shows, or nothing where there is no panel. `lettered` draws each hot cue as
-/// its letter; without it, as a tick. Returns the moment asked for, if one was.
+/// its letter; without it, as a tick. Returns what the pointer did, which is
+/// only ever about the playhead: a cue is too small here to take hold of.
 pub fn overview(
     ui: &mut Ui,
     wave: &Waveform<'_>,
@@ -598,7 +623,7 @@ pub fn overview(
     view: Option<Zoom>,
     height: f32,
     lettered: bool,
-) -> Option<u32> {
+) -> Option<Touched> {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "whole track"));
@@ -677,17 +702,19 @@ pub fn overview(
             egui::StrokeKind::Inside,
         );
     }
+    going_to(&painter, rect, wave);
     upright(&painter, x, 2.0, rect.top() + LETTERS - 1.0, floor + 3.0, Color32::WHITE);
 
-    let to = (response.clicked() || response.dragged())
-        .then(|| response.interact_pointer_pos())
-        .flatten()
-        .map(|at| time_at(rect, wave, at.x));
+    let touched = response.interact_pointer_pos().and_then(|at| {
+        let time_ms = time_at(rect, wave, at.x);
+        what_was_touched(None, false, response.clicked(), response.dragged(), time_ms)
+    });
+    let touched = touched.or(response.drag_stopped().then_some(Touched::LetGo));
     if let Some(at) = response.hover_pos() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         response.on_hover_text_at_pointer(crate::app::time_text(time_at(rect, wave, at.x)));
     }
-    to
+    touched
 }
 
 /// How tall the line of sections under the overview is.
@@ -786,6 +813,8 @@ mod tests {
             words: &[],
             aligning: false,
             looping: None,
+            snapping: None,
+            waiting: None,
         }
     }
 
@@ -829,7 +858,7 @@ mod tests {
         let panel = harness.get_by_label("waveform").rect();
         // A quarter of the way along ten seconds with fifty in the middle.
         press(&mut harness, pos2(panel.left() + panel.width() * 0.25, panel.center().y));
-        let Some(Touched::Scrubbed(ms)) = harness.state().touched else {
+        let Some(Touched::Pressed(ms)) = harness.state().touched else {
             panic!("the click went nowhere: {:?}", harness.state().touched);
         };
         assert!(ms.abs_diff(47_500) < 60, "it went to {ms}");
@@ -871,6 +900,58 @@ mod tests {
         };
         // A tenth of the ten seconds showing.
         assert!(ms.abs_diff(51_000) < 60, "it went to {ms}");
+    }
+
+    #[test]
+    fn a_pull_that_ends_is_said_to_have_and_a_cue_that_is_let_go_of_is_not_one() {
+        let release = |harness: &mut Harness<'_, Deck>, at: Pos2| {
+            harness.state_mut().touched = None;
+            harness.drop_at(at);
+            harness.run();
+            harness.state().touched
+        };
+        let mut harness = deck(0.5, vec![cue(3, 48_000, "drop")]);
+        let panel = harness.get_by_label("waveform").rect();
+        let (from, to) = (panel.center(), panel.center() - vec2(60.0, 0.0));
+        pull(&mut harness, from, to);
+        assert_eq!(release(&mut harness, to), Some(Touched::LetGo));
+
+        let flag = pos2(panel.left() + panel.width() * 0.3 + 2.0, panel.top() + 8.0);
+        pull(&mut harness, flag, flag + vec2(60.0, 0.0));
+        let last = release(&mut harness, flag + vec2(60.0, 0.0));
+        assert_ne!(last, Some(Touched::LetGo), "that was a cue, and not the playhead");
+    }
+
+    #[test]
+    fn the_line_a_press_would_go_to_is_drawn_under_the_pointer_while_it_would_go_to_one() {
+        // A beat every half second, and the view is ten seconds round the middle.
+        let beats: Vec<u32> = (0..200).map(|beat| beat * 500).collect();
+        for snapping in [Some(crate::snap::Step::Beat), None] {
+            let bands = record();
+            let mut harness = Harness::builder().with_size(vec2(600.0, 200.0)).build_ui(|ui| {
+                let wave = Waveform { beat_ms: &beats, snapping, ..wave(&bands, &[], 0.5) };
+                show(ui, &wave, 120.0, 1.0, "nothing");
+            });
+            let panel = harness.get_by_label("waveform").rect();
+            // Seven points past the beat at 47.5 s, which is about 120 ms.
+            let line = panel.left() + panel.width() * 0.25;
+            harness.hover_at(pos2(line + 7.0, panel.center().y));
+            harness.run();
+            let amber = theme::amber().gamma_multiply(0.8);
+            let drawn: Vec<f32> = harness
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke } if stroke.color == amber => {
+                        Some(points[0].x)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drawn.len(), usize::from(snapping.is_some()), "{snapping:?}: {drawn:?}");
+            assert!(drawn.iter().all(|x| (x - line).abs() < 1.5), "{drawn:?} and not {line}");
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use egui::{pos2, vec2, Align, Align2, Layout, Mesh, Pos2, Rect, Response, Vec2};
 
 use super::preview::GROUND;
+use super::quantize::STEP_HELP;
 use super::workspace::{Inks, Quiet};
 use super::*;
 use crate::config::{clock, Counting};
@@ -148,6 +149,13 @@ struct Laid {
 
 /// The sleeve and everything beside it when the deck is down to one line.
 const LINE: f32 = 64.0;
+
+/// Between the two rows of buttons beside the play button.
+const ROWS_APART: f32 = 4.0;
+
+/// How far a row of buttons may run past its column, which is the margin round
+/// the word on the last of them.
+const SPARE: f32 = 4.0;
 
 impl Places {
     pub(super) fn new(window: f32) -> Self {
@@ -358,7 +366,14 @@ fn play_button(ui: &mut Ui, place: Rect, playing: bool, waiting: bool, enabled: 
 }
 
 /// One hot cue as a pad: its letter, what it is called and when it comes.
-pub(super) fn pad(ui: &mut Ui, size: Vec2, letter: u8, cue: Option<&CueMark>) -> Response {
+/// Outlined while the deck waits for the beat to go to it on.
+pub(super) fn pad(
+    ui: &mut Ui,
+    size: Vec2,
+    letter: u8,
+    cue: Option<&CueMark>,
+    waits: bool,
+) -> Response {
     let (place, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let letter = char::from(b'A' + letter.saturating_sub(1).min(25));
     let title = cue.map(rolling::cue_title).unwrap_or_default();
@@ -400,6 +415,10 @@ pub(super) fn pad(ui: &mut Ui, size: Vec2, letter: u8, cue: Option<&CueMark>) ->
     };
     let ink = theme::ink_on(color);
     painter.rect_filled(place, 6.0, fill);
+    if waits {
+        let edge = egui::Stroke::new(2.0_f32, INK);
+        painter.rect_stroke(place, 6.0, edge, egui::StrokeKind::Inside);
+    }
     let letter = mark(ink);
     let from = after(&letter);
     write(place.left() + side, letter, ink);
@@ -641,7 +660,7 @@ impl App {
         place.add_space(3.0);
         let strip = rolling::sections(&mut place, &track.phrases, track.duration_secs, &beat_ms);
 
-        self.touched_wave(track, asked.map(wave::Touched::Scrubbed).or(rolled.touched));
+        self.touched_wave(track, asked.or(rolled.touched));
         if let Some(edit) = strip.edit {
             self.pending.push(Pending::EditPhrase { id: track.id, edit });
         }
@@ -691,6 +710,21 @@ impl App {
                 }
             }
             ui.separator();
+            let (mut snap, mut quantize) = (self.config.snap, self.config.quantize);
+            if ui.checkbox(&mut snap, "Snap").on_hover_text(self.snap_help()).clicked() {
+                self.pending.push(Pending::FlipSnap);
+                ui.close();
+            }
+            if ui.checkbox(&mut quantize, "Quantize").on_hover_text(self.quantize_help()).clicked()
+            {
+                self.pending.push(Pending::FlipQuantize);
+                ui.close();
+            }
+            let step = format!("Grid lines: {}", self.config.grid_step.label().to_lowercase());
+            ui.menu_button(step, |ui| self.step_items(ui)).response.on_hover_text(STEP_HELP);
+            ui.separator();
+            self.quantize_items(ui, track);
+            ui.separator();
             if ui
                 .add_enabled(!self.zoom.is_fit(), egui::Button::new("Show 32 beats"))
                 .on_hover_text(
@@ -713,7 +747,8 @@ impl App {
         });
     }
 
-    /// Play, the beat loops and the grid.
+    /// Play, and beside it two rows: the beat loops and the way into the grid,
+    /// and under them what the grid does to a press.
     fn deck_transport(&mut self, ui: &mut Ui, track: &Track, place: Rect) {
         let round = (place.height() - 4.0).min(58.0);
         let play = Rect::from_center_size(
@@ -723,14 +758,23 @@ impl App {
         self.deck_play(ui, play, track);
 
         ui.set_clip_rect(place.expand(2.0).intersect(ui.clip_rect()));
-        ui.add_space(round + 8.0);
-        let tall = (place.height() * 0.5).clamp(26.0, 30.0);
+        let beside = place.with_min_x(play.right() + 8.0);
+        let tall = ((place.height() - ROWS_APART) / 2.0).floor();
+        let upper = beside.with_max_y(beside.top() + tall);
+        let lower = beside.with_min_y(beside.bottom() - tall);
+        self.loop_buttons(&mut at(ui, "loops", upper, sideways()), track, upper);
+        self.grid_buttons(&mut at(ui, "snap and quantize", lower, sideways()), lower);
+    }
+
+    /// The beat loops, and the way into the tools for a grid that is wrong.
+    fn loop_buttons(&mut self, ui: &mut Ui, track: &Track, place: Rect) {
+        let tall = place.height();
         // What there is room for, most used first. A narrow sleeve is a narrow
         // column, and half a button is worse than one in a menu.
-        let mut left = place.right() - play.right() - 8.0;
+        let mut left = place.width();
         let mut fits = |button: &Quiet<'_>, ui: &Ui| {
             left -= button.width(ui);
-            left >= -4.0
+            left >= -SPARE
         };
 
         let player = self.player.as_ref().filter(|player| player.loaded() == Some(track.id));
@@ -778,6 +822,46 @@ impl App {
                 .clicked()
         {
             self.editing_grid = !self.editing_grid;
+        }
+    }
+
+    /// Snap, Quantize, and how far apart the lines are that they go by.
+    ///
+    /// In amber while they are on, where the panels that open are only a shade
+    /// lighter: an open panel can be seen to be open, and nothing but these says
+    /// what the next press is going to do.
+    fn grid_buttons(&mut self, ui: &mut Ui, place: Rect) {
+        // Lit, two that touch are one.
+        const APART: f32 = 3.0;
+        ui.spacing_mut().item_spacing.x = APART;
+        let lamp = |button: Quiet<'static>, on: bool| {
+            button.on(on).inks(Inks::lamp(PLAY)).tall(place.height()).tight()
+        };
+        // As it is just now, so that holding ⌘ is seen to turn it round.
+        let snap = lamp(Quiet::text("Snap"), self.snapping());
+        let quantize = lamp(Quiet::text("Quantize"), self.config.quantize);
+        let step = Quiet::text(self.config.grid_step.short()).opens().tall(place.height()).tight();
+        // What is left of the row with all three on it. The letter rekordbox's
+        // own decks have, where there is not room for the word as well as for
+        // how far apart the lines are.
+        let left = |quantize: &Quiet<'_>, ui: &Ui| {
+            let three = snap.width(ui) + quantize.width(ui) + step.width(ui);
+            place.width() + SPARE - three - 2.0 * APART
+        };
+        let quantize = match left(&quantize, ui) >= 0.0 {
+            true => quantize,
+            false => lamp(Quiet::text("Q").named("Quantize"), self.config.quantize),
+        };
+        let fits = left(&quantize, ui) >= 0.0;
+
+        if ui.add(snap).on_hover_text(self.snap_help()).clicked() {
+            self.pending.push(Pending::FlipSnap);
+        }
+        if ui.add(quantize).on_hover_text(self.quantize_help()).clicked() {
+            self.pending.push(Pending::FlipQuantize);
+        }
+        if fits {
+            step.menu(ui, |ui| self.step_items(ui)).on_hover_text(STEP_HELP);
         }
     }
 
@@ -895,7 +979,7 @@ impl App {
         let mut place = at(ui, "whole record", whole, Layout::top_down(Align::Min));
         let tall = whole.height();
         let asked = rolling::overview(&mut place, &picture, levels, None, tall, false);
-        self.touched_wave(track, asked.map(wave::Touched::Scrubbed));
+        self.touched_wave(track, asked);
     }
 
     /// A deck with nothing on it, which is a new collection or a search that

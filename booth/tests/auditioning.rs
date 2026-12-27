@@ -207,8 +207,52 @@ fn a_deck_stays_in_a_loop_until_it_is_left_and_a_jump_out_leaves_it() {
 
     player.seek_secs(3.0);
     assert_eq!(player.looping(), None, "a jump out of the loop stayed in it");
-    assert!(player.reloop(), "the loop left was not kept to go back into");
-    assert!(player.looping().is_some());
+    let left = player.region_secs().expect("the loop left was not kept to go back into");
+    player.leap_secs(3.0, 0.0, left.0, Some(left));
+    assert_eq!(player.looping(), Some(left));
+}
+
+/// A jump with a wait in it goes when the wait is over and not before, and one
+/// that is still waiting is forgotten when the deck is stopped. Skipped without
+/// a device, as above.
+#[test]
+fn a_jump_waits_as_long_as_it_was_told_to_and_a_deck_that_is_stopped_forgets_it() {
+    use booth::player::Player;
+    use std::time::{Duration, Instant};
+
+    let Ok(mut player) = Player::open() else {
+        eprintln!("no audio device here — skipping the live jump test");
+        return;
+    };
+    let sound = Arc::new(Sound { samples: vec![0.0; 44_100 * 8], channels: 1, rate: 44_100 });
+    player.load(1, sound);
+    player.play();
+
+    let from = player.position_secs();
+    player.leap_secs(from, 0.3, 5.0, Some((5.0, 5.5)));
+    assert_eq!(player.leaping(), Some(5.0));
+    let until = Instant::now() + Duration::from_secs(20);
+    while player.leaping().is_some() {
+        assert!(Instant::now() < until, "it never went");
+        // By where the deck is and not by the clock: a machine with a lot to do
+        // looks late, and it is the deck that has to be on time.
+        let at = player.position_secs();
+        assert!(at < from + 0.301 || at >= 5.0, "it went from {from}, and was at {at}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let landed = |player: &Player| {
+        let at = player.position_secs();
+        assert!((5.0..5.5).contains(&at), "in the loop it was sent to, and not at {at}");
+        assert_eq!(player.looping(), Some((5.0, 5.5)));
+    };
+    landed(&player);
+
+    player.leap_secs(player.position_secs(), 0.4, 1.0, None);
+    player.pause();
+    assert_eq!(player.leaping(), None, "a deck that is stopped has nowhere to go");
+    player.play();
+    std::thread::sleep(Duration::from_millis(700));
+    landed(&player);
 }
 
 /// Halving a running loop from its second half keeps the deck in it.

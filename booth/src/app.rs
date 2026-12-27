@@ -37,6 +37,7 @@ mod inbox;
 mod performance;
 mod preview;
 mod quality;
+mod quantize;
 mod returned;
 mod rulesets;
 mod tags;
@@ -393,6 +394,8 @@ pub struct App {
     /// The track whose hot cues were last replaced with the ruleset's, the
     /// cues it had, and whether they were being kept as rekordbox's.
     replaced_cues: Option<(u32, Vec<crate::library::CueMark>, bool)>,
+    /// The cues last put on the grid, for as long as there is a way back.
+    quantized: Option<quantize::Quantized>,
     /// The earlier grids, cues and phrases of one track, open to go back to.
     versions: Option<versions::VersionsSheet>,
     /// Models coming down, each batch on a thread of its own.
@@ -631,6 +634,8 @@ pub struct App {
     /// where a new cue goes, so it is a position rather than a playing thing —
     /// nothing here makes a sound.
     playhead_ms: Option<u32>,
+    /// Whether ⌘ is held, which turns Snap round for as long as it is.
+    other_way: bool,
     /// A hot loop pressed on a track the deck has not been given yet: track,
     /// start and end in milliseconds. Played once the track lands, so that
     /// pressing a loop and then space is a loop, as it is on a loaded track.
@@ -1241,6 +1246,13 @@ enum Pending {
     PaintAs(wave::Paint),
     /// Turn the transport round: where you are, or what is left.
     CountDifferently,
+    /// Whether what is put down goes to the grid, whether jumps wait for it,
+    /// and how far apart its lines are for both.
+    FlipSnap,
+    FlipQuantize,
+    GridStep(crate::snap::Step),
+    /// Put the cues these tracks already have on their grids.
+    QuantizeCues(Vec<u32>, quantize::To),
     /// Settle one question: the fingerprint's answer, the path's, or the one
     /// the track already had.
     AnswerMatch {
@@ -1260,7 +1272,14 @@ enum Pending {
         id: u32,
         edit: NameEdit,
     },
-    /// Move the deck to a position in a track, if that track is on it.
+    /// Go to a place that was pressed: a cue, somewhere on a waveform, a line of
+    /// the words. In time, with Quantize on: see [`App::go_to`].
+    GoTo {
+        id: u32,
+        time_ms: u32,
+    },
+    /// Move the deck to a position in a track, if that track is on it. At once,
+    /// because it is for a hand that is pulling the playhead along.
     SeekDeck {
         id: u32,
         time_ms: u32,
@@ -1682,6 +1701,7 @@ impl App {
             ruleset_form: None,
             ruleset_previews: Vec::new(),
             replaced_cues: None,
+            quantized: None,
             versions: None,
             fetching: Vec::new(),
             downloads_open: false,
@@ -1764,6 +1784,7 @@ impl App {
             drive_now: std::collections::HashMap::new(),
             drive_broken: Vec::new(),
             playhead_ms: None,
+            other_way: false,
             armed_loop: None,
             loop_cue: None,
             prep_height: PREP_HEIGHT_AT_FIRST,
@@ -2227,6 +2248,8 @@ impl App {
                     .with_inner_size(pane.size())
                     .with_min_inner_size([300.0, 160.0]),
                 |ctx, _class| {
+                    // A key held over a window of its own is only heard there.
+                    self.other_way |= ctx.input(|i| i.modifiers.command);
                     egui::TopBottomPanel::top("pane-bar").frame(bar_frame()).show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -3616,11 +3639,20 @@ impl App {
             .filter_map(|id| Some((*id, self.library.get(*id)?.stems.drums.clone()?)))
             .collect();
         let octaves = self.tempo_octaves(&ids);
+        // The grids that are kept — see `take_analysis` — so that the cues are
+        // found on the lines they are drawn against.
+        let grids = ids
+            .iter()
+            .filter_map(|id| self.library.get(*id))
+            .filter(|track| track.from_rekordbox.grid)
+            .map(|track| (track.id, beat_times(track)))
+            .collect();
         self.start(Job::Analyze {
             tracks: waiting.clone(),
             drums,
             genre: self.config.genre.clone(),
             octaves,
+            grids,
         });
 
         // And the stems, where there are any. Listening to a record is the
@@ -8465,6 +8497,7 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         let typing = ctx.memory(|m| m.focused().is_some());
         ctx.input_mut(|i| {
+            self.other_way = i.modifiers.command;
             if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) {
                 self.focus_bar = true;
             }
@@ -8511,6 +8544,13 @@ impl App {
             // there: the question is only ever "in or out of the loop".
             if i.consume_key(egui::Modifiers::NONE, egui::Key::L) {
                 self.pending.push(Pending::ReloopOrExit);
+            }
+            // By their names, and Q is what rekordbox writes on its own.
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Q) {
+                self.pending.push(Pending::FlipQuantize);
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::S) {
+                self.pending.push(Pending::FlipSnap);
             }
             // Escape is the way back out of anything. A sheet is the
             // outermost thing to be inside, so it goes first, one press per
@@ -9611,6 +9651,7 @@ impl App {
             if let Some(again) = show(precise, ui) {
                 self.precise_cue_showing(again);
             }
+            self.quantize_batch(ui, menu);
             // Only with the setting on, the same as the per-track button:
             // with levelling off this is a control whose whole message is
             // that it does nothing, in a strip where every other button acts.
@@ -10186,16 +10227,20 @@ impl App {
                 .filter(|player| player.loaded() == Some(track.id))
                 .and_then(|player| player.looping())
                 .map(|(start, end)| ((start * 1000.0) as u32, (end * 1000.0) as u32)),
+            snapping: self.drawn_step(),
+            waiting: self.going_to(track.id),
         }
     }
 
     /// Do what the pointer asked for on a waveform, whichever one it was on.
     fn touched_wave(&mut self, track: &Track, touched: Option<wave::Touched>) {
         match touched {
+            Some(wave::Touched::Pressed(ms)) => self.press_wave(track, ms),
             Some(wave::Touched::Scrubbed(ms)) => {
                 self.playhead_ms = Some(ms);
                 self.pending.push(Pending::SeekDeck { id: track.id, time_ms: ms });
             }
+            Some(wave::Touched::LetGo) => self.let_go_of_playhead(track),
             Some(wave::Touched::Moved { at, time_ms }) => {
                 self.pending.push(Pending::MoveCue { id: track.id, at, time_ms })
             }
@@ -10735,9 +10780,12 @@ impl App {
             .filter(|player| player.loaded() == Some(track.id))
             .and_then(|player| player.looping());
         let Some((start, end)) = running else {
+            let from = match self.snapping() {
+                true => format!("the nearest {}", self.config.grid_step.named()),
+                false => "where the playhead is".to_string(),
+            };
             return format!(
-                "Loop {press} beats from the nearest beat. In a loop, 4 halves it and 8 \
-                 doubles it."
+                "Loop {press} beats from {from}. In a loop, 4 halves it and 8 doubles it."
             );
         };
         let with_cue = match self.looped_cue(track) {
@@ -10791,8 +10839,8 @@ impl App {
     ///
     /// One press per cue, the way a player has it: an empty slot takes the
     /// playhead, a full one moves the playhead to it, and shift-clicking clears
-    /// it. Everything is snapped to the grid on the way in, so a cue placed by
-    /// eye still lands on a beat.
+    /// it. With Snap on everything goes to the grid on the way in, so a cue
+    /// placed by eye still lands on a beat.
     fn cue_strip(&mut self, ui: &mut Ui, track: &Track) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -10827,6 +10875,7 @@ impl App {
             CueLook::Pad(_) | CueLook::Mark => Some(self.playhead_ms.unwrap_or(0)),
         };
         let looping = self.active_loop(track.id).is_some();
+        let going_to = self.going_to(track.id);
         let under = self.playhead_cue(track).map(|(at, _)| at);
         let memory = track.cues.iter().filter(|cue| cue.letter == 0).count();
         for letter in letters {
@@ -10861,22 +10910,30 @@ impl App {
                 Some(cue) => Color32::from_rgb(cue.color[0], cue.color[1], cue.color[2]),
                 None => theme::rule(),
             };
+            // Pressed, and waiting for the beat to go to it on. Without a sign
+            // of that a press that does nothing for half a second is pressed
+            // again.
+            let waits = cue.is_some_and(|cue| going_to == Some(cue.time_ms));
             let response = match look {
-                CueLook::Pad(size) => deck::pad(ui, size, letter, cue),
+                CueLook::Pad(size) => deck::pad(ui, size, letter, cue, waits),
                 CueLook::Mark => deck::memory_mark(ui, cue),
-                CueLook::Small => ui.add(
-                    egui::Button::new(RichText::new(&shown).font(theme::mono(10.5)).color(
-                        match cue {
+                CueLook::Small => {
+                    let button = egui::Button::new(
+                        RichText::new(&shown).font(theme::mono(10.5)).color(match cue {
                             Some(_) => theme::booth(),
                             None => theme::dim(),
-                        },
-                    ))
+                        }),
+                    )
                     .fill(match cue {
                         Some(_) => color,
                         None => theme::booth(),
                     })
-                    .min_size(egui::vec2(30.0, 18.0)),
-                ),
+                    .min_size(egui::vec2(30.0, 18.0));
+                    ui.add(match waits {
+                        true => button.stroke(egui::Stroke::new(2.0_f32, theme::text())),
+                        false => button,
+                    })
+                }
             }
             .on_hover_text(match cue {
                 Some(cue) => format!(
@@ -11142,7 +11199,6 @@ impl App {
                     // A saved loop is pressed as a loop, the way a player
                     // has it: it jumps and holds there until it is left.
                     (Some(cue), false) => {
-                        self.playhead_ms = Some(cue.time_ms);
                         self.pending.push(match cue.loop_end_ms {
                             Some(end_ms) if letter != 0 && end_ms > cue.time_ms => {
                                 Pending::LoopDeck {
@@ -11152,7 +11208,7 @@ impl App {
                                     end_ms,
                                 }
                             }
-                            _ => Pending::SeekDeck { id: track.id, time_ms: cue.time_ms },
+                            _ => Pending::GoTo { id: track.id, time_ms: cue.time_ms },
                         });
                     }
                     (None, _) => {
@@ -11267,6 +11323,8 @@ impl App {
                     }
                 }
                 ui.label(RichText::new("Waveform").color(theme::dim()).size(theme::SMALL));
+                ui.add_space(10.0);
+                self.grid_switches(ui);
             });
         });
     }
@@ -11681,8 +11739,7 @@ impl App {
                                     .on_hover_text("Go to this line")
                                     .clicked()
                                 {
-                                    self.playhead_ms = Some(line.start_ms);
-                                    self.pending.push(Pending::SeekDeck {
+                                    self.pending.push(Pending::GoTo {
                                         id: track.id,
                                         time_ms: line.start_ms,
                                     });
@@ -11770,8 +11827,7 @@ impl App {
                         // a line you half remember is one an ear settles
                         // faster than an eye.
                         if let Some(&at) = refrain.at.first() {
-                            self.playhead_ms = Some(at);
-                            self.pending.push(Pending::SeekDeck { id: track.id, time_ms: at });
+                            self.pending.push(Pending::GoTo { id: track.id, time_ms: at });
                         }
                     }
                 });
@@ -12239,6 +12295,10 @@ impl App {
                         crate::warn!("could not save the settings: {e:#}");
                     }
                 }
+                Pending::FlipSnap => self.flip_snap(),
+                Pending::FlipQuantize => self.flip_quantize(),
+                Pending::GridStep(step) => self.set_grid(|config| config.grid_step = step),
+                Pending::QuantizeCues(ids, to) => self.quantize_cues(&ids, to),
                 Pending::PaintAs(mode) => {
                     self.config.paint = mode;
                     if let Err(e) = self.config.save(&self.config_path) {
@@ -12315,6 +12375,9 @@ impl App {
                     }
                 }
                 Pending::TogglePlayback(id) => self.toggle_playback(id),
+                Pending::GoTo { id, time_ms } => {
+                    self.go_to(id, f64::from(time_ms) / 1000.0, None);
+                }
                 Pending::SeekDeck { id, time_ms } => {
                     if let Some(player) = &self.player {
                         if player.loaded() == Some(id) {
@@ -12639,19 +12702,12 @@ impl App {
         self.rebuild();
     }
 
-    /// Put a cue at a time, moving one that is already there.
-    ///
-    /// Snapped to the nearest beat, because a cue that is four milliseconds off
-    /// the grid is a cue that stutters when it is pressed. A memory cue —
-    /// letter zero — is snapped to the bar instead: it marks where a track
-    /// starts, and starting one mid-bar is a different mistake.
     /// Move, split, join or rename one of a track's phrase sections.
     ///
-    /// A boundary is snapped to the bar on the way in, like the memory cue and
-    /// for the same reason: a section that starts three beats into a bar is a
-    /// section in the wrong place, however carefully it was dragged. The grid
-    /// is the window's to know, so the snapping happens here rather than in
-    /// the strip that drew the drag or the model that applies it.
+    /// A boundary goes to a bar line whatever Snap says: a section that starts
+    /// three beats into a bar is a section in the wrong place, however carefully
+    /// it was dragged. The grid is the window's to know, so that happens here
+    /// rather than in the strip that drew the drag or the model that applies it.
     fn edit_phrase(&mut self, id: u32, edit: crate::library::PhraseEdit) -> bool {
         use crate::library::PhraseEdit;
         let Some(track) = self.library.get(id) else { return false };
@@ -12720,13 +12776,10 @@ impl App {
     fn move_cue(&mut self, id: u32, at: usize, time_ms: u32) {
         let Some(track) = self.library.get(id) else { return };
         let Some(letter) = track.cues.get(at).map(|cue| cue.letter) else { return };
-        let beats = beat_times(track);
-        // A memory cue takes the coarser grid: it is what the bars are counted
-        // from, so one placed off the bar line re-phrases the whole track.
-        let snapped =
-            snap_to(&beats, time_ms, if letter == 0 { crate::library::BEATS_PER_BAR } else { 1 });
+        let snapped = self.cue_goes(track, letter, time_ms);
 
         let Some(track) = self.library.get_mut(id) else { return };
+        quantize::pin_the_one(track);
         let Some(cue) = track.cues.get(at) else { return };
         let renamed = renamed_for_the_words(cue, snapped, &track.lyrics, &track.sounds);
         let Some(cue) = track.cues.get_mut(at) else { return };
@@ -12778,14 +12831,12 @@ impl App {
     /// for when it lands, the way a plain hot cue moves the playhead that the
     /// track then starts from.
     fn press_loop(&mut self, id: u32, letter: u8, time_ms: u32, end_ms: u32) {
-        let Some(player) = &self.player else { return };
-        self.loop_cue = Some((id, letter));
-        if player.loaded() == Some(id) {
-            self.armed_loop = None;
-            player.enter_loop(time_ms as f64 / 1000.0, end_ms as f64 / 1000.0);
-        } else {
-            self.armed_loop = Some((id, time_ms, end_ms));
+        if self.player.is_none() {
+            return;
         }
+        self.loop_cue = Some((id, letter));
+        let start = f64::from(time_ms) / 1000.0;
+        self.go_to(id, start, Some((start, f64::from(end_ms) / 1000.0)));
     }
 
     /// The loop this track is in, in seconds: the one playing if the track is
@@ -12838,6 +12889,7 @@ impl App {
             // Not on the deck yet: the playhead is where it will start.
             None => self.playhead_ms.unwrap_or(0) as f64 / 1000.0,
         };
+        let at = self.cue_goes(track, 1, (at * 1000.0).round() as u32);
         let (start, end) = match beat_loop(&beats, at, looping, press as usize, duration_secs) {
             Ok(span) => span,
             Err(why) => {
@@ -12876,15 +12928,11 @@ impl App {
         if self.selected.is_none() || player.loaded() != self.selected {
             return;
         }
-        match player.looping() {
-            Some(_) => player.exit_loop(),
-            None => {
-                if player.reloop() {
-                    if let Some((start, _)) = player.region_secs() {
-                        self.playhead_ms = Some((start * 1000.0) as u32);
-                    }
-                }
-            }
+        let region = player.region_secs();
+        match (player.looping(), region, self.selected) {
+            (Some(_), ..) => player.exit_loop(),
+            (None, Some((start, _)), Some(id)) => self.go_to(id, start, region),
+            _ => {}
         }
     }
 
@@ -12928,8 +12976,11 @@ impl App {
         true
     }
 
-    /// Put a cue at a moment, or, for a hot cue set while a loop is active,
-    /// save that loop on it, as a player does.
+    /// Put a cue at a moment, moving one that is already there, or, for a hot
+    /// cue set while a loop is active, save that loop on it, as a player does.
+    ///
+    /// Where it lands is for [`Self::cue_goes`] to say: a cue four milliseconds
+    /// off the grid stutters when it is pressed.
     ///
     /// The loop is saved from its own start and not from the playhead, which
     /// is somewhere in the middle of it, and is not snapped again: it is
@@ -12938,11 +12989,10 @@ impl App {
     /// counted from it.
     fn place_cue(&mut self, id: u32, letter: u8, time_ms: u32) {
         let Some(track) = self.library.get(id) else { return };
-        let beats = beat_times(track);
         let looped = self.active_loop(id).filter(|_| letter != 0).map(loop_ms);
         let (snapped, loop_end_ms) = match looped {
             Some((start, end)) => (start, Some(end)),
-            None => (snap_to(&beats, time_ms, if letter == 0 { 4 } else { 1 }), None),
+            None => (self.cue_goes(track, letter, time_ms), None),
         };
         if looped.is_some() {
             self.loop_cue = Some((id, letter));
@@ -12951,6 +13001,7 @@ impl App {
             theme::CUE_COLORS[(letter.saturating_sub(1) as usize) % theme::CUE_COLORS.len()];
 
         let Some(track) = self.library.get_mut(id) else { return };
+        quantize::pin_the_one(track);
         match track.cues.iter_mut().find(|cue| cue.letter == letter) {
             // Set afresh, a hot cue is what is being set now, and not still
             // the loop it was somewhere else.
@@ -19819,10 +19870,11 @@ fn loop_ms((start, end): (f64, f64)) -> (u32, u32) {
 
 /// What pressing 4 or 8 does, as the loop it leaves the deck in, in seconds.
 ///
-/// Out of a loop, either starts one that many beats long at the beat nearest
-/// the deck: the nearest rather than the last one passed, as a player with
-/// quantize on does, so a press a hair early is not a loop a whole beat back.
-/// The deck is not moved, so a loop starting just ahead of it is run into.
+/// Out of a loop, either starts one that many beats long at `at_ms`. That is the
+/// line nearest the deck with Snap on: the nearest rather than the last one
+/// passed, as a player with quantize on does, so a press a hair early is not a
+/// loop a whole beat back. The deck is not moved, so a loop starting just ahead
+/// of it is run into.
 ///
 /// In a loop, 4 halves it and 8 doubles it, from the same start. That is in
 /// seconds rather than counted again on the grid, so that halving and then
@@ -19834,7 +19886,7 @@ fn loop_ms((start, end): (f64, f64)) -> (u32, u32) {
 /// be one the next press could not halve back.
 fn beat_loop(
     beats: &[u32],
-    at_secs: f64,
+    at_ms: u32,
     looping: Option<(f64, f64)>,
     press: usize,
     duration_secs: f64,
@@ -19860,9 +19912,8 @@ fn beat_loop(
         return Err("a beat loop needs a beat grid to count its beats on");
     }
     let duration_ms = (duration_secs * 1000.0) as u32;
-    let start = snap_to(beats, (at_secs * 1000.0).round() as u32, 1);
-    match loop_end_on_grid(beats, start, press, duration_ms) {
-        Some(end) if end - start >= 10 => Ok((start as f64 / 1000.0, end as f64 / 1000.0)),
+    match loop_end_on_grid(beats, at_ms, press, duration_ms) {
+        Some(end) if end - at_ms >= 10 => Ok((at_ms as f64 / 1000.0, end as f64 / 1000.0)),
         _ => Err("too close to the end of the track for a loop"),
     }
 }
@@ -21809,6 +21860,7 @@ mod tests {
                     drums: Default::default(),
                     genre,
                     octaves: Default::default(),
+                    grids: Default::default(),
                 });
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 app.start(Job::Decode {
@@ -23415,6 +23467,36 @@ mod tests {
                 });
                 drop(release);
                 assert_eq!(handed, Some([(id, drums)].into_iter().collect()));
+            }
+
+            #[test]
+            fn analysing_a_track_that_keeps_rekordboxs_grid_hands_the_analysis_that_grid() {
+                // Or its sections and cues are found on another one than they
+                // are drawn against, and than the player shows them on.
+                let (mut app, id) = sung("analyse-on-a-grid", &[]);
+                let other = app.library.add(Path::new("/music/measured.flac"));
+                for of in [id, other] {
+                    let track = app.library.get_mut(of).unwrap();
+                    (track.has_grid, track.bpm, track.duration_secs) = (true, 120.0, 300.0);
+                    track.downbeat_ms = Some(1_000);
+                    track.from_rekordbox.grid = of == id;
+                }
+                let laid = beat_times(app.library.get(id).unwrap());
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                app.start(Job::Hold {
+                    queue: Queue::Long,
+                    until: held,
+                    claims: Default::default(),
+                    width: usize::MAX,
+                });
+
+                app.analyze_tracks(&[id, other]);
+                let handed = app.queued.iter().find_map(|job| match job {
+                    Job::Analyze { grids, .. } => Some(grids.clone()),
+                    _ => None,
+                });
+                drop(release);
+                assert_eq!(handed, Some([(id, laid)].into_iter().collect()));
             }
 
             #[test]
@@ -25279,7 +25361,7 @@ mod tests {
                         .pending
                         .iter()
                         .filter(|want| {
-                            matches!(want, Pending::LoopDeck { .. } | Pending::SeekDeck { .. })
+                            matches!(want, Pending::LoopDeck { .. } | Pending::GoTo { .. })
                         })
                         .collect();
                     assert!(
@@ -26690,6 +26772,8 @@ mod tests {
             harness.run();
             harness.get_by_label_contains("0:44.00").click();
             harness.run();
+            let ctx = harness.ctx.clone();
+            harness.state_mut().apply_pending(&ctx);
 
             assert_eq!(harness.state().playhead_ms, Some(44_000));
         }
@@ -30660,20 +30744,20 @@ mod tests {
     }
 
     #[test]
-    fn out_of_a_loop_4_and_8_loop_that_many_beats_from_the_nearest_beat() {
+    fn out_of_a_loop_4_and_8_loop_that_many_beats_from_where_they_are_asked_to() {
         let beats = half_second_beats();
-        assert_eq!(beat_loop(&beats, 1.2, None, 4, 60.0), Ok((1.0, 3.0)));
-        // Nearest rather than last passed: a press just before a beat is a
-        // loop from that beat, not from the one before it.
-        assert_eq!(beat_loop(&beats, 1.4, None, 8, 60.0), Ok((1.5, 5.5)));
+        assert_eq!(beat_loop(&beats, 1_000, None, 4, 60.0), Ok((1.0, 3.0)));
+        assert_eq!(beat_loop(&beats, 1_500, None, 8, 60.0), Ok((1.5, 5.5)));
+        // Off the beat, which it is with Snap off, it is as long as on one.
+        assert_eq!(beat_loop(&beats, 1_180, None, 4, 60.0), Ok((1.18, 3.18)));
     }
 
     #[test]
     fn in_a_loop_4_halves_it_and_8_doubles_it_from_the_same_start() {
         let beats = half_second_beats();
         let four = Some((10.0, 12.0));
-        assert_eq!(beat_loop(&beats, 11.0, four, 4, 60.0), Ok((10.0, 11.0)));
-        assert_eq!(beat_loop(&beats, 11.0, four, 8, 60.0), Ok((10.0, 14.0)));
+        assert_eq!(beat_loop(&beats, 11_000, four, 4, 60.0), Ok((10.0, 11.0)));
+        assert_eq!(beat_loop(&beats, 11_000, four, 8, 60.0), Ok((10.0, 14.0)));
     }
 
     #[test]
@@ -30683,10 +30767,10 @@ mod tests {
         let beats: Vec<u32> = (0..400).map(|beat| (beat as f64 * 468.75).round() as u32).collect();
         let mut span = (30.0, 30.0 + 4.0 * 0.468_75);
         for _ in 0..5 {
-            span = beat_loop(&beats, span.0, Some(span), 4, 180.0).unwrap();
+            span = beat_loop(&beats, 30_000, Some(span), 4, 180.0).unwrap();
         }
         for _ in 0..5 {
-            span = beat_loop(&beats, span.0, Some(span), 8, 180.0).unwrap();
+            span = beat_loop(&beats, 30_000, Some(span), 8, 180.0).unwrap();
         }
         assert_eq!(span, (30.0, 30.0 + 4.0 * 0.468_75));
     }
@@ -30695,23 +30779,23 @@ mod tests {
     fn halving_stops_at_a_sixteenth_of_a_beat() {
         let beats = half_second_beats();
         let sixteenth = Some((10.0, 10.0 + 0.5 / 16.0));
-        assert!(beat_loop(&beats, 10.0, sixteenth, 4, 60.0).is_err());
+        assert!(beat_loop(&beats, 10_000, sixteenth, 4, 60.0).is_err());
         let eighth = Some((10.0, 10.0 + 0.5 / 8.0));
-        assert_eq!(beat_loop(&beats, 10.0, eighth, 4, 60.0), Ok((10.0, 10.0 + 0.5 / 16.0)));
+        assert_eq!(beat_loop(&beats, 10_000, eighth, 4, 60.0), Ok((10.0, 10.0 + 0.5 / 16.0)));
     }
 
     #[test]
     fn doubling_past_the_end_of_the_track_is_refused_rather_than_cut_short() {
         let beats = half_second_beats();
-        assert!(beat_loop(&beats, 45.0, Some((44.0, 48.0)), 8, 50.0).is_err());
-        assert_eq!(beat_loop(&beats, 45.0, Some((44.0, 48.0)), 4, 50.0), Ok((44.0, 46.0)));
+        assert!(beat_loop(&beats, 45_000, Some((44.0, 48.0)), 8, 50.0).is_err());
+        assert_eq!(beat_loop(&beats, 45_000, Some((44.0, 48.0)), 4, 50.0), Ok((44.0, 46.0)));
     }
 
     #[test]
     fn a_beat_loop_needs_a_grid_but_halving_a_running_loop_does_not() {
-        assert!(beat_loop(&[], 10.0, None, 4, 60.0).is_err());
+        assert!(beat_loop(&[], 10_000, None, 4, 60.0).is_err());
         // A loop a player saved on a track with no grid can still be halved.
-        assert_eq!(beat_loop(&[], 10.0, Some((10.0, 12.0)), 4, 60.0), Ok((10.0, 11.0)));
+        assert_eq!(beat_loop(&[], 10_000, Some((10.0, 12.0)), 4, 60.0), Ok((10.0, 11.0)));
     }
 
     #[test]

@@ -573,6 +573,17 @@ pub struct Config {
     /// Whether the transport shows where you are or what is left.
     #[serde(default)]
     pub counting: Counting,
+    /// Whether the playhead, a cue and a loop go to the nearest line of the
+    /// grid when they are put down. See [`crate::snap`].
+    ///
+    /// On, as it was before it could be turned off: a cue put down by eye is a
+    /// few milliseconds out, and stutters.
+    pub snap: bool,
+    /// Whether a jump waits for the beat while a record plays, so that it lands
+    /// in time. On, which is what a player comes set to.
+    pub quantize: bool,
+    /// How far apart those lines are, for both.
+    pub grid_step: crate::snap::Step,
     /// Which program renders a stem kit. See [`Separator`].
     #[serde(default)]
     pub separator: Separator,
@@ -1164,6 +1175,9 @@ impl Default for Config {
             paint: crate::wave::Paint::default(),
             length: Length::default(),
             counting: Counting::default(),
+            snap: true,
+            quantize: true,
+            grid_step: crate::snap::Step::default(),
             separator: Separator::default(),
             separator_program: String::new(),
             stem_quality: Quality::default(),
@@ -1499,6 +1513,25 @@ mod tests {
         assert_eq!(Config::load(&path).volume_level, -18.0);
         std::fs::write(&path, r#"{"volume_level":3.0}"#).unwrap();
         assert_eq!(Config::load(&path).volume_level, -9.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snap_and_quantize_start_on_the_beat_and_each_is_remembered_by_itself() {
+        use crate::snap::Step;
+        let dir = scratch("snap");
+        let path = dir.join("config.json");
+        // A settings file from before there was either.
+        std::fs::write(&path, r#"{"normalize":"Reencode"}"#).unwrap();
+        let config = Config::load(&path);
+        assert_eq!((config.snap, config.quantize, config.grid_step), (true, true, Step::Beat));
+
+        for (snap, quantize) in [(true, false), (false, true), (false, false)] {
+            let config = Config { snap, quantize, grid_step: Step::Quarter, ..Config::default() };
+            config.save(&path).unwrap();
+            let kept = Config::load(&path);
+            assert_eq!((kept.snap, kept.quantize, kept.grid_step), (snap, quantize, Step::Quarter));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

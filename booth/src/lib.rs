@@ -44,6 +44,7 @@ pub mod review;
 pub mod rows;
 pub mod said;
 pub mod saving;
+pub mod snap;
 pub mod storage;
 pub mod swap;
 pub mod sync;

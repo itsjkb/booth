@@ -366,6 +366,25 @@ pub fn detect_at(features: &Features, bpm: Option<f64>) -> Beats {
     track(features, bpm, &[])
 }
 
+/// The beats of a grid that was given rather than found, from a bar line on.
+pub fn given(beat_times: &[u32]) -> Beats {
+    let bpm = match beat_times {
+        // Over all of it, because one gap is only known to the millisecond.
+        [first, .., last] if last > first => {
+            60_000.0 * (beat_times.len() - 1) as f64 / f64::from(last - first)
+        }
+        _ => 0.0,
+    };
+    Beats {
+        grid: BeatGrid::from_beat_times(beat_times),
+        bpm,
+        // As for a tempo that was given: there is no doubt to put a number on.
+        confidence: f32::INFINITY,
+        downbeat: Downbeat::default(),
+        octave: None,
+    }
+}
+
 fn track(features: &Features, bpm: Option<f64>, says: &[Vec<Genre>]) -> Beats {
     if loudest_onsets(&features.flux) < MIN_ONSET_STRENGTH {
         return Beats {
@@ -898,15 +917,24 @@ fn hold(envelope: &[f32], period: usize, beats: &[usize], features: &Features) -
 
     // Each beat of the steady grid, as the onsets have it.
     let reach = (BEAT_REACH * period).round() as usize;
-    let first_k = ((from as f64 - phase) / period).ceil() as i64;
-    let last_k = ((to as f64 - phase) / period).floor() as i64;
-    let mut heard: Vec<(i64, f64)> = Vec::new();
-    for k in first_k..=last_k {
+    // From the first beat the tracker chose to the last, each of which is a
+    // frame or two either side of its line. Counted without room for that, a
+    // first beat just behind its line is not in the grid, and on a file that
+    // opens on its first kick that beat is the one: 16 of 64 records off a DJ's
+    // shelves lost it.
+    let spans = |room: f64| {
+        let first = ((from as f64 - phase) / period - room).ceil() as i64;
+        let last = ((to as f64 - phase) / period + room).floor() as i64;
+        first..=last
+    };
+    let strongest = |k: i64| {
         let centre = (phase + period * k as f64).round() as usize;
         let window = centre.saturating_sub(reach)..(centre + reach + 1).min(envelope.len());
-        let Some(at) = window.max_by(|a, b| envelope[*a].total_cmp(&envelope[*b])) else {
-            continue;
-        };
+        window.max_by(|a, b| envelope[*a].total_cmp(&envelope[*b]))
+    };
+    let mut heard: Vec<(i64, f64)> = Vec::new();
+    for k in spans(BEAT_REACH) {
+        let Some(at) = strongest(k) else { continue };
         // Nothing much at this beat — a breakdown, a gap — says nothing
         // about where it is.
         if envelope[at] >= 1.0 {
@@ -916,6 +944,12 @@ fn hold(envelope: &[f32], period: usize, beats: &[usize], features: &Features) -
     if heard.len() < 16 {
         return None;
     }
+    // But no room for a beat with nothing at all at it: the tracker carries its
+    // beat on into the silence at either end of a file.
+    let (sure, room) = (spans(0.0), spans(BEAT_REACH));
+    let sounds = |k: i64| strongest(k).is_some_and(|at| envelope[at] > 0.0);
+    let first_k = if sounds(*room.start()) { *room.start() } else { *sure.start() };
+    let last_k = if sounds(*room.end()) { *room.end() } else { *sure.end() };
     let line = |using: &[(i64, f64)]| {
         let n = using.len() as f64;
         let mean_k = using.iter().map(|b| b.0 as f64).sum::<f64>() / n;
@@ -1363,6 +1397,25 @@ mod tests {
         let (period, ..) = estimate_period(&normalised(&f.flux, f.frame_rate), f.frame_rate, &[]);
         let frames = track_beats(&onset_envelope(f), period.unwrap());
         frames.iter().map(|&n| (f.seconds_at(n) * 1000.0).round() as u32).collect()
+    }
+
+    #[test]
+    fn a_file_that_opens_on_its_first_kick_has_that_kick_for_its_first_beat() {
+        // Which side of its line the first beat is heard on is a matter of a few
+        // milliseconds, and on one side of it the beat was rounded away: on about
+        // half of these, the grid started on the second kick.
+        let whole = clicks(128.0, 24, true);
+        for before_ms in (32..120).step_by(8) {
+            let cut = ((LEAD_IN_MS - f64::from(before_ms)) * f64::from(RATE) / 1000.0) as usize;
+            let planes = whole.planes.iter().map(|plane| plane[cut..].to_vec()).collect();
+            let grid = detect(&features::extract(&Audio::new(RATE, planes).unwrap())).grid;
+            let first = &grid.beats[0];
+            assert!(
+                first.time_ms.abs_diff(before_ms) <= 15,
+                "with {before_ms} ms before the kick the grid starts at {}",
+                first.time_ms
+            );
+        }
     }
 
     #[test]
