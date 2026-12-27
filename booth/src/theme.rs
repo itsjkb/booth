@@ -628,6 +628,7 @@ pub mod icon {
         METRONOME = "\u{ec8e}",
         MUSIC_NOTES = "\u{e340}",
         PAUSE = "\u{e39e}",
+        PENCIL_SIMPLE = "\u{e3ae}",
         PLAY = "\u{e3d0}",
         PLAYLIST = "\u{e6aa}",
         PLUS = "\u{e3d4}",

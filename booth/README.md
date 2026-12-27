@@ -60,9 +60,17 @@ name, and a click on it goes there. The eight pads are the eight hot cues; the
 mark beside the volume is the memory one.
 
 **The deck folds down to a line** from the button at its top right, for when it is
-the list that wants the room. **Track details**, next to that, opens a panel with
-what the deck has no room for: the names, to be edited, what was measured, the
-jobs that can be run on this one track, its tags, its stems and its words.
+the list that wants the room. **Track details**, next to that, opens the
+inspector for the selected row. The title and artist stay above four tabs.
+
+- **Details** shows the album, year, tempo, key and file information. Scroll down
+  for analysis, tags and tracks that mix well with this one.
+- **Cues** lists hot cues and memory cues in time order. Click a cue to jump to
+  it. A saved hot loop starts looping.
+- **Stems** shows which parts are ready and lets you make them.
+- **Lyrics** shows the words, cue analysis and repeated lines.
+
+**Edit details** and the **…** menu stay at the bottom as you scroll.
 
 **The classic layout is still there**, under **Windows**: the list in the middle
 with the waveform under it, the details always at the side, and the batch buttons,
@@ -213,8 +221,10 @@ an ignored typo silently widens a search and looks like it worked.
 
 ## Editing
 
-**Names.** The inspector's title, artist, album and year are editable. What
-reaches the file itself is a setting with three levels:
+**Names.** Choose **Edit details** in the inspector to change the title,
+artist, album or year. **Save** applies your changes. Selecting another track
+also saves them, so choose **Revert** first to discard a change. The **Write
+tags** setting controls what reaches the file.
 
 - **never** — the collection keeps the names to itself.
 - **only where the file is blank** (the default) — a fingerprint lookup that
@@ -274,11 +284,10 @@ drive by itself.
 
 ## Doing one track at a time
 
-Every batch job has a single-track twin. **Track details** has
-**Analyse**, **Identify**, **Make stems**, **Cue from lyrics**, **Cue from
-vocals** and **Find lyrics** for whatever is selected, and right-clicking any
-row offers the first five plus play, **Guess genre**, copy-into-library, copy the
-path, and remove.
+Open **…** at the bottom of the inspector for **Analyse**, **Identify**,
+**Make stems**, **Cue from lyrics** and **Cue from vocals**. The **Lyrics**
+tab has **Find lyrics**. Right-clicking a row also offers playback, **Guess
+genre**, copying the file into the library, copying its path and removal.
 
 **Removing can be undone.** A removed track's file stays where it is, but its
 cues, grid, tags and places in playlists go with it, and none of those can be
@@ -1912,15 +1921,11 @@ recogniser. Cue from vocals listens again every time, because that is what it
 is for. The memory cue the grid is anchored to is never moved, and of the rest
 only the cues Booth placed are replaced.
 
-The inspector shows the words in three panels, in the order they are read:
-**Lyrics**, the words themselves with the time of each line; **Cue Analysis**,
-what the cueing decided and why; and **Lyric Frequencies**, the lines the track
-keeps coming back to, most often first. Each is a few lines tall, so that the
-tags and the file under them stay where they were left whichever track is
-selected, and the first two have **expand** at the right of the heading to open
-them out to fifty lines, and **collapse** to put them back. A lyric is read top
-to bottom, and reading one through a slot a few lines tall is reading it through
-a letterbox.
+In the inspector’s **Lyrics** tab, **Transcript** shows the words and the
+time of each line. **Cue Analysis** explains how Booth placed the cues.
+**Lyric Frequencies** lists repeated lines, most frequent first. Choose
+**expand** beside either of the first two headings to see up to fifty lines,
+or **collapse** to put it back.
 
 Beside **Find lyrics again**, **Copy lyrics** puts the words on the clipboard a line
 to a line, and **Copy with times** puts them there as a lyric file holds them —
@@ -2112,18 +2117,18 @@ analysis, at about thirteen seconds a track on top, and a file that happens to
 be on the disk should not be the same thing as asking for that. Settings says,
 under the path, where the model would be read from, or that none was found.
 
-From then on every track analysed gets a genre: in the Genre column, with the
-model's confidence beside it in the inspector, and on the drive the next time
-it is synced. Tracks analysed before the switch was on are not re-read on their
+Each track analysed from then on gets a genre in the Genre column and on the
+drive at the next sync. Hover over its value in **Details** to see the
+model's confidence. Tracks analysed before the switch was on are not re-read on their
 own — select them and **Analyse** again. The thirteen seconds are the pure-Rust
 runtime's price for nothing to install, and a track under two seconds long is
 too short for the model to hear at all. Switched off again, nothing is taken
 away: a track keeps the genre it was heard to have, and an analysis without
 the model does not erase it.
 
-A file's own genre tag counts too. It is read in when the track is added and
-shown as the file's — in the inspector without a number, since a tag is not a
-measurement — and it goes on the drive like any other. When the model then
+Booth reads a file's own genre tag when you add the track. Hover over the
+genre in **Details** to see if it came from the file. The tag goes on the
+drive like any other. When the model then
 hears the track, what the tag says decides what happens, under the same
 **Tags** setting as the names: a blank is filled in; a tag that already agrees
 is left alone; a tag that says something else waits in **To review**, and the
