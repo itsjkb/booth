@@ -1111,15 +1111,20 @@ whatever its own file has in front of it. The players are taken to count as
 rekordbox does, because they play its grids and cues on the same files; that
 has not been tried on one. AAC was not measured, and is as it was.
 
+What is drawn over a picture is placed by the length of the picture, which is
+its columns, and never by the length written against the track. That one can be
+out: rekordbox writes whole seconds. A line placed by a length that is out
+starts on its kick and is further off the next one all the way to the end.
+
 **A collection from before this is brought round when it is opened**, once.
 Until then what was measured here was counted from the sound, while a grid
 taken from rekordbox was counted as rekordbox does, so its lines were drawn 25
 or 51 ms after the kicks and the cues of an analysis sat that far ahead of the
 lines. What was measured here moves by what its own file has in front of it,
-which leaves it exactly where it was in the sound. What came from rekordbox was
-right, and stays, and so does a cue put by hand on one of its lines. The
-collection as it was is copied to `library-before-players-clock.json` beside
-the one that is moved.
+the length of the track with it, which leaves it exactly where it was in the
+sound. What came from rekordbox was right, and stays, and so does a cue put by
+hand on one of its lines. The collection as it was is copied to
+`library-before-players-clock.json` beside the one that is moved.
 
 The next sync writes the analysis files of every mp3 again, because the
 waveform on the stick starts in the wrong place too.

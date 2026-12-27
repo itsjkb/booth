@@ -9,7 +9,7 @@
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
-use booth_cli::export::waveform::loudness;
+use booth_cli::export::waveform::{loudness, DETAIL_PER_SECOND};
 
 use crate::library::{CueMark, Phrase, PhraseEdit, BEATS_PER_BAR};
 use crate::theme;
@@ -41,6 +41,20 @@ const COLUMN: usize = 3;
 /// which never goes above 127; a cache drawn before that was so is thrown away
 /// by its note, see `library::cache_waveform`.
 const BAND_FULL: f32 = 127.0;
+
+/// How long the music in a picture runs, in seconds, by counting its columns.
+/// `None` where there is no picture.
+///
+/// What is drawn over a picture is placed by this, and not by the length
+/// written against the track. That one is as good as whoever wrote it:
+/// rekordbox writes whole seconds, and a track counted here before the players'
+/// clock is short by what its file has in front of its sound. A line placed by
+/// a length that is wrong is right at the start of the track and further out
+/// the further in it is, which on a grid looks like a tempo that is off.
+pub fn runs_for(bands: &[u8]) -> Option<f64> {
+    let columns = bands.len() / COLUMN;
+    (columns > 0).then_some(columns as f64 / DETAIL_PER_SECOND as f64)
+}
 
 /// How the picture is coloured.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -409,6 +423,8 @@ pub struct Waveform<'a> {
     /// five-minute record is forty-five thousand of them, not a fixed number
     /// however long it is. Empty when the track has not been analysed.
     pub bands: &'a [u8],
+    /// How long the picture runs: see [`runs_for`]. Everything drawn over it is
+    /// placed by this.
     pub duration_secs: f64,
     pub beat_ms: &'a [u32],
     pub cues: &'a [CueMark],
