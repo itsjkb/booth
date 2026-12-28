@@ -1064,6 +1064,51 @@ mod tests {
     }
 
     #[test]
+    fn hot_cues_are_placed_from_the_prepare_menu_once_a_ruleset_is_chosen_and_undone_over_the_list()
+    {
+        let mut app = window("place", 2);
+        for track in &mut app.library.tracks {
+            (track.has_grid, track.bpm, track.downbeat_ms) = (true, 120.0, Some(0));
+            let phrase = |from: u32, to: u32, kind: &str| crate::library::Phrase {
+                start_ms: from * 2_000,
+                end_ms: to * 2_000,
+                kind: kind.into(),
+            };
+            track.phrases = vec![
+                phrase(0, 64, "intro"),
+                phrase(64, 96, "drop"),
+                phrase(96, 112, "break"),
+                phrase(112, 149, "drop"),
+            ];
+        }
+        let mut harness = whole(app, vec2(900.0, 560.0));
+        press(&mut harness, "Prepare");
+        assert!(harness.query_by_label_contains("Place hot cues").is_none(), "by which rules?");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+
+        harness.state_mut().config.cue_rules.chosen = "Bars, drops and breaks".into();
+        press(&mut harness, "Prepare");
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 560.0));
+        for line in ["Place hot cues", "Quantize cues to the bar", "Check files"] {
+            let at = harness.get_by_label_contains(line).rect();
+            assert!(screen.contains_rect(at), "{line} is at {at:?}");
+        }
+        harness.get_by_label_contains("Place hot cues").click();
+        harness.run_steps(4);
+        for track in &harness.state().library.tracks {
+            let bars: Vec<(String, u32)> =
+                track.cues.iter().map(|cue| (cue.name(), cue.time_ms / 2_000 + 1)).collect();
+            let want = [("A", 1), ("B", 33), ("C", 65), ("D", 97), ("E", 113)];
+            assert_eq!(bars, want.map(|(name, bar)| (name.to_string(), bar)));
+        }
+        let said = harness.query_all_by_label_contains("Placed hot cues on 2 tracks").count();
+        assert!(said > 0, "nothing said what was done");
+        press(&mut harness, "Undo");
+        assert!(harness.state().library.tracks.iter().all(|track| track.cues.is_empty()));
+    }
+
+    #[test]
     fn what_is_not_known_about_a_file_is_left_out_and_not_said_to_be_nought() {
         for classic in [false, true] {
             let mut app = window("file", 1);

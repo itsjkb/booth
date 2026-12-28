@@ -523,18 +523,37 @@ so. A ruleset that finds nowhere to put a cue takes none away.
 
 13.3 The ones that come with Booth, besides its own:
 
-1. **Phrases, from both ends** *(asked)*: "Put one hot cue at the start of each
+1. **Bars, drops and breaks** *(asked: "I want A to be the first 1 on the beat
+   grid. B to be the first beat of the 33rd bar. C to be first drop usually
+   around 65 bar. D to be the first beat of the break. E to be the first drop
+   after a break/build and F to be the second drop after the last
+   break/build")*. A is bar 1 and B bar 33, on every record. C is the first
+   drop that comes in after bar 33 with no break before it; failing that the
+   one playing at bar 33, and failing that the first. D is the first break
+   after C that a drop follows, or a build where no break does. E is the drop
+   that follows it, and F the last drop after E, which a record with one break
+   hasn't got. G and H are left alone.
+
+   C isn't the first phrase called a drop: over the 400 analysed records of the
+   library this was written for, that is at bar 17 or sooner on 90, where the
+   groove sets out. D has to have a drop after it because the last break of a
+   record is often its way out.
+2. **Phrases, from both ends** *(asked)*: "Put one hot cue at the start of each
    song phrase, starting after any intro and ending before any outro. A should
    go to the first, H to the last, and work inwards from both sides. A and H
    are 2 bar loops." So A, B, C from the front and H, G, F from the back. With
    fewer than eight phrases the middle buttons are empty, and with more it is
    the phrases in the middle of the record that have none.
-2. **Phrases, in order**: the same phrases from A on, with no loops. The ninth
+3. **Phrases, in order**: the same phrases from A on, with no loops. The ninth
    and later have none.
 
 13.4 **A phrase** is what 8.5.3 says it is. **The intro and the outro**, where a
 rule leaves them out, are the ones the record opens and ends on; one named in
 the middle is a phrase like any other (11.22).
+
+   **Drops one after another are one drop**, and so for every kind of section:
+   rekordbox's phrases are 8 or 16 bars long whatever plays through them. A
+   section of a bar or two is a fill and doesn't end one.
 
 13.5 **A ruleset is kept as its English**, and read each time it is used. The
 reading is a vocabulary in `analysis::ruleset`, on this computer, and not a
@@ -557,11 +576,21 @@ puts a cue nowhere can't be saved.
 4. Moments go on buttons earliest first, unless the rules say from both ends,
    or spread evenly.
 5. One moment is one button, except that a jump and a loop may share one.
+   A bar named by its number may share too: it is the same bar on every record,
+   so with the first drop on bar 33 the buttons for both are there.
    Rule 9.2, two bars apart, is not applied: a ruleset that asks for two cues
    close together gets them.
 6. A loop with no length given is two bars (`cues::LOOP_BARS`). One that would
    run past the last beat is a plain cue.
 7. Vocals are the lines of the words, so a track with no words read has none.
+8. "After C" is after wherever C went, so C's rule comes first. Where C went
+   nowhere, so does this. "Before a break" is with no break in between, and
+   "with a drop after it" is with one still to come.
+
+13.8 **Place hot cues**, under Prepare, goes over tracks cued already: the hot
+cues Booth placed are replaced by the ruleset's, and somebody's own and the
+memory cues stay. Nothing is listened to or looked up. It can be undone, from the
+line it leaves over the list and, later, from Restore on each track.
 
 ## Numbers
 

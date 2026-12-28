@@ -18,6 +18,14 @@ use booth_cli::analysis::ruleset::{self, Rules};
 pub(super) const REPLACE_CUES: &str = "Replace hot cues";
 pub(super) const PUT_CUES_BACK: &str = "Put hot cues back";
 
+/// The job that goes over tracks already cued with the ruleset in force.
+pub(super) const PLACE_CUES: &str = "Place hot cues";
+
+/// Whether there is anything on a track for a ruleset to go by.
+fn can_be_placed(track: &Track) -> bool {
+    track.has_grid && !track.phrases.is_empty()
+}
+
 /// A ruleset being written, or changed.
 #[derive(Default)]
 pub(super) struct RulesetForm {
@@ -163,6 +171,79 @@ impl App {
         );
     }
 
+    /// Give these tracks the hot cues the ruleset in force does, in place of the
+    /// ones Booth placed. Somebody's own stay, and so do the memory cues.
+    /// [`Self::unquantize`] undoes it.
+    ///
+    /// Without this, a ruleset chosen after a collection was cued reached it
+    /// only through Cue from lyrics, which asks a server about every track with
+    /// no words, or through listening to all of it again.
+    pub(super) fn place_hot_cues(&mut self, ids: &[u32]) {
+        let Some(chosen) = self.config.cue_rules.in_force() else { return };
+        let rules = ruleset::read(&chosen.text).rules;
+        // A stem's cues are its track's.
+        let mut ids: Vec<u32> = ids.iter().map(|id| crate::library::family(*id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+
+        let (mut placed, mut nowhere) = (Vec::new(), 0);
+        for id in ids {
+            let Some(track) = self.library.get(id).filter(|track| can_be_placed(track)) else {
+                continue;
+            };
+            let bands = crate::library::cached_waveform(id, &track.sources());
+            let work = cue_work(track, bands.as_deref(), drum_picture(track).as_deref());
+            let cues = cues_under(&rules, &work, &track.cues, &track.cues);
+            // As for one track: eight cues are not taken away to put none there.
+            if cues.iter().all(|cue| cue.letter == 0 || cue.yours) {
+                nowhere += 1;
+            } else if cues != track.cues {
+                placed.push((id, cues));
+            }
+        }
+        let left = match nowhere {
+            0 => String::new(),
+            n => format!(" It has nowhere to put one on {}.", plural(n, "track")),
+        };
+        if placed.is_empty() {
+            self.note(format!("No hot cues to change.{left}"), theme::dim());
+            return;
+        }
+        let on = plural(placed.len(), "track");
+        self.swap_cues(
+            format!("Placed hot cues on {on} by \u{201c}{}\u{201d}.{left}", chosen.name),
+            placed,
+        );
+    }
+
+    /// [`Self::place_hot_cues`] for everything a batch acts on: a button on the
+    /// strip, or a line in a menu. Only with a ruleset in force, because
+    /// Booth's own rules go by the words, and have two jobs of their own.
+    pub(super) fn place_batch(&mut self, ui: &mut Ui, menu: bool) {
+        let Some(chosen) = self.config.cue_rules.in_force() else { return };
+        let ids = self.acting_on(can_be_placed);
+        let help = format!(
+            "Puts the hot cues where \u{201c}{}\u{201d} says, replacing the ones Booth placed. \
+             Cues you set stay, and so do memory cues. You can undo it.",
+            chosen.name
+        );
+        let none = "A track needs a grid and phrases first. Analyse finds them.";
+        let asked = match menu {
+            true => quantize::menu_line(ui, PLACE_CUES, ids.len(), &help, none),
+            false => ui
+                .add_enabled(
+                    !ids.is_empty(),
+                    egui::Button::new(format!("{PLACE_CUES} ({})", ids.len())),
+                )
+                .on_hover_text(help)
+                .on_disabled_hover_text(none)
+                .clicked(),
+        };
+        if asked {
+            self.pending.push(Pending::PlaceHotCues(ids));
+        }
+    }
+
     /// Put the ruleset's hot cues on a track in place of the ones it has,
     /// somebody's own included. Only ever on being asked to, and
     /// [`Self::put_cues_back`] undoes it.
@@ -255,8 +336,9 @@ impl App {
             ui,
             "How the eight hot cues are chosen. Changing this moves nothing by itself: it is \
              what the next analysis, Cue from lyrics or Cue from vocals goes by, and those \
-             replace the cues Booth placed. Cues you set stay. To go over tracks already cued, \
-             pick Redo all beside Cue from lyrics. The memory cues are the same whichever is chosen.",
+             replace the cues Booth placed. Cues you set stay. To go over tracks already cued by \
+             one of the rulesets below, choose it, then Place hot cues under Prepare. The memory \
+             cues are the same whichever is chosen.",
         );
         ui.add_space(4.0);
 
@@ -372,9 +454,9 @@ impl App {
         dim(
             ui,
             "Booth knows phrases, intros, builds, drops, breaks, outros, the hook, vocals and \
-             the longest instrumental stretch; first, second, last, main, longest and each; so \
-             many bars before or after; every so many bars; loops; and a second choice after \
-             \u{201c}otherwise\u{201d}. It is read on this computer, and nothing is sent \
+             the longest instrumental stretch; first, second, last, main, longest and each; a bar \
+             by its number; so many bars before or after; after a bar or another hot cue; every \
+             so many bars; loops; and a second choice after \u{201c}otherwise\u{201d}. It is read on this computer, and nothing is sent \
              anywhere.",
         );
 
