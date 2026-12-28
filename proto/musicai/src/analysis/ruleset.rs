@@ -18,14 +18,23 @@
 
 use crate::export::Cue;
 
-use super::cues::{mark_the_main_ones, Candidate, Reason, HOT_CUES, LOOP_BARS, TOGETHER_MS};
+use super::cues::{
+    mark_the_main_ones, Candidate, Reason, HOT_CUES, LOOP_BARS, SHORTEST_BREAK_BARS, TOGETHER_MS,
+};
 use super::place::BEATS_PER_BAR;
 use super::structure::Kind;
 
 /// The rulesets that come with Booth, besides its own: a name, and the English
 /// it is read from. The same reader reads these and a person's, so what is
 /// shown for one of them is also an example of how to write another.
-pub const BUILT_IN: [(&str, &str); 2] = [
+pub const BUILT_IN: [(&str, &str); 3] = [
+    (
+        "Bars, drops and breaks",
+        "A goes on bar 1 and B on bar 33. C goes on the first drop after bar 33 and before a \
+         break, otherwise the last drop by bar 33 with a break after it, otherwise the first drop. \
+         D goes on the first break after C with a drop after it, otherwise the first build after C \
+         with a drop after it. E goes on the first drop after D. F goes on the last drop after E.",
+    ),
     (
         "Phrases, from both ends",
         "Put one hot cue at the start of each song phrase, starting after any intro and ending \
@@ -74,6 +83,29 @@ enum What {
     Start,
     /// Every so many beats.
     Every(u32),
+    /// A bar of the grid, counting from 1.
+    Bar(u32),
+}
+
+/// Something a place is said to come after: "after C", "after bar 33".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// Wherever this button went, 1 being A. It has to have gone somewhere:
+    /// "after D" on a record with nothing on D is nowhere.
+    Button(u8),
+    Bar(u32),
+}
+
+/// Which stretch of the record a place is looked for in, where a rule says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Within {
+    after: Option<Mark>,
+    /// "By bar 33": starting there or sooner.
+    by: Option<u32>,
+    /// "Before a break": with none of these between it and what it is after.
+    before: Option<Kind>,
+    /// "With a drop after it": with one of these still to come.
+    then: Option<Kind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +128,7 @@ struct Place {
     which: Which,
     /// Beats after it, or before it where negative.
     offset: i32,
+    within: Within,
 }
 
 /// One thing said: these buttons, on these places, looping or not. With no
@@ -659,7 +692,8 @@ impl Reader {
         self.longest = false;
         self.each = false;
         self.main = false;
-        let place = Place { what, which, offset: std::mem::take(&mut self.offset) };
+        let offset = std::mem::take(&mut self.offset);
+        let place = Place { what, which, offset, within: Within::default() };
         self.noun = what;
         self.last = Some(place);
 
@@ -855,10 +889,16 @@ impl Reader {
             } else if matches!(self.word(0), "beat" | "bar" | "downbeat") {
                 // A cue on a section is on its first beat already.
                 self.at += 1;
-                if n != 1 {
+                let whole = self.start_of_the_track();
+                if n == 1 {
+                    if whole {
+                        self.name(What::Start, false);
+                    }
+                } else if self.before() != "beat" && (whole || self.word(0) != "of") {
+                    self.name_bar(n);
+                } else {
+                    // "The second bar of the drop" is nowhere a rule can say.
                     self.miss(from, self.at);
-                } else if self.start_of_the_track() {
-                    self.name(What::Start, false);
                 }
             } else {
                 self.which = Some(Which::Nth(n));
@@ -866,6 +906,11 @@ impl Reader {
             return;
         }
         match word.as_str() {
+            "bar" if number(self.word(0)).is_some() && self.word(1) != "of" => {
+                let n = number(self.word(0)).unwrap_or(1);
+                self.at += 1;
+                self.name_bar(n);
+            }
             "and" | "then" | "but" | "plus" => {
                 if let Some(which) = self.which {
                     // "The first and last phrases" names them at the end.
@@ -923,6 +968,9 @@ impl Reader {
                     self.which = Some(place.which);
                     self.offset += place.offset;
                     self.name(place.what, false);
+                    if let Some(named) = self.now.places.last_mut() {
+                        named.within = place.within;
+                    }
                 }
             }
             "everything" | "anything" if self.left_empty() => {}
@@ -1078,6 +1126,7 @@ impl Reader {
         }
         let Some(not) = self.not else {
             self.name(noun, plural);
+            self.take_within();
             return;
         };
         match noun {
@@ -1094,6 +1143,73 @@ impl Reader {
         self.main = false;
         // Something was left out, so the "not" has been answered.
         self.not = Some(usize::MAX);
+    }
+
+    fn name_bar(&mut self, n: usize) {
+        self.which = None;
+        self.name(What::Bar(n as u32), false);
+    }
+
+    /// Where the place just named is to be looked for: "after C", "after bar
+    /// 33 and before a break", "by bar 33", "with a drop after it".
+    ///
+    /// "Before the main drop" isn't one, and is still said to be missed: it
+    /// means the nearest one before, which is another question.
+    fn take_within(&mut self) {
+        let mut within = Within::default();
+        loop {
+            // The "and" is only part of this where another one follows it.
+            let skip = usize::from(within != Within::default() && self.word(0) == "and");
+            let bar = |reader: &Self, n: usize| {
+                let bar = (reader.word(n) == "bar").then(|| number(reader.word(n + 1)))?;
+                bar.map(|bar| bar as u32)
+            };
+            let kind = |reader: &Self, n: usize| match what(reader.word(n)) {
+                Some((What::Section(kind), _)) => Some(kind),
+                _ => None,
+            };
+            let any = |word: &str| matches!(word, "a" | "an" | "any" | "another");
+            let next = self.word(skip + 1).to_string();
+            let read = match self.word(skip) {
+                "after" => match (self.letter_at(self.at + skip + 1), bar(self, skip + 1)) {
+                    (Some(letter), _) => {
+                        within.after = Some(Mark::Button(letter));
+                        2
+                    }
+                    (_, Some(n)) => {
+                        within.after = Some(Mark::Bar(n));
+                        3
+                    }
+                    _ => 0,
+                },
+                "by" => bar(self, skip + 1).map_or(0, |n| {
+                    within.by = Some(n);
+                    3
+                }),
+                "before" if any(&next) => match kind(self, skip + 2) {
+                    // The outro's is a rule for all the buttons: `take_bound`.
+                    Some(kind) if !matches!(kind, Kind::Intro | Kind::Outro) => {
+                        within.before = Some(kind);
+                        3
+                    }
+                    _ => 0,
+                },
+                "with" if any(&next) && self.word(skip + 3) == "after" => kind(self, skip + 2)
+                    .map_or(0, |kind| {
+                        within.then = Some(kind);
+                        4 + usize::from(self.word(skip + 4) == "it")
+                    }),
+                _ => 0,
+            };
+            if read == 0 {
+                break;
+            }
+            self.at += skip + read;
+        }
+        if let Some(place) = self.now.places.last_mut() {
+            place.within = within;
+            self.last = Some(*place);
+        }
     }
 
     /// A "not" that turned out to be about nothing Booth can leave out.
@@ -1161,11 +1277,12 @@ impl Place {
             What::Sung => ("sung line", "sung lines"),
             What::Instrumental => ("instrumental stretch", "instrumental stretches"),
             What::Start => ("start of the track", ""),
-            What::Every(_) => ("", ""),
+            What::Every(_) | What::Bar(_) => ("", ""),
         };
         let place = match (self.what, self.which) {
             (What::Every(beats), _) => format!("every {}", long(beats)),
             (What::Start, _) => "the start of the track".to_string(),
+            (What::Bar(n), _) => format!("bar {n}"),
             (What::Instrumental, _) => "the longest instrumental stretch".to_string(),
             (What::Hook, Which::Main) => "the hook, where it lands best".to_string(),
             (What::Section(Kind::Intro | Kind::Outro), Which::Nth(1)) => format!("the {one}"),
@@ -1178,10 +1295,29 @@ impl Place {
             (_, Which::Main) => format!("the main {one}"),
             (_, Which::Longest) => format!("the longest {one}"),
         };
+        let place = format!("{place}{}", self.within.said());
         match self.offset {
             0 => place,
             before @ ..0 => format!("{} before {place}", long(before.unsigned_abs())),
             after => format!("{} after the start of {place}", long(after.unsigned_abs())),
+        }
+    }
+}
+
+impl Within {
+    fn said(&self) -> String {
+        let mut said = Vec::new();
+        match self.after {
+            Some(Mark::Button(letter)) => said.push(format!("after {}", named(&[letter]))),
+            Some(Mark::Bar(n)) => said.push(format!("after bar {n}")),
+            None => {}
+        }
+        said.extend(self.by.map(|n| format!("by bar {n}")));
+        said.extend(self.before.map(|kind| format!("before any {}", kind.label())));
+        said.extend(self.then.map(|kind| format!("with a {} after it", kind.label())));
+        match said.is_empty() {
+            true => String::new(),
+            false => format!(" {}", listed(&said, "and")),
         }
     }
 }
@@ -1275,6 +1411,17 @@ struct Spot {
     at: u32,
     reason: Option<Reason>,
     label: String,
+    /// Whether it was counted out on the grid rather than found in the record.
+    counted: bool,
+}
+
+/// A [`Within`] on this record: a place starts after `after`, and by `by`.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    after: Option<u32>,
+    by: Option<u32>,
+    before: Option<Kind>,
+    then: Option<Kind>,
 }
 
 impl Statement {
@@ -1323,16 +1470,82 @@ impl Record<'_> {
         self.grid.partition_point(|&beat| beat.saturating_add(TOGETHER_MS / 2) <= at)
     }
 
+    /// The first beat of a bar, counting from 1.
+    fn bar(&self, n: u32) -> Option<u32> {
+        self.grid.get((n as usize).checked_sub(1)? * BEATS_PER_BAR).copied()
+    }
+
+    /// The sections that begin something, in time order: the first of each run
+    /// of the same kind.
+    ///
+    /// rekordbox's phrases are eight or sixteen bars long whatever plays
+    /// through them, so one drop of 64 bars is four phrases called a drop, and
+    /// "the second drop" was the same drop eight bars on. The markers number
+    /// them this way too. One of a bar or two is a fill, and ends nothing.
+    fn arrivals(&self) -> Vec<&Candidate> {
+        let mut out: Vec<&Candidate> = Vec::new();
+        let mut playing = None;
+        for candidate in &self.candidates {
+            let short = candidate.bars.is_some_and(|bars| bars < SHORTEST_BREAK_BARS);
+            if !candidate.reason.is_section() || (short && !candidate.main) {
+                continue;
+            }
+            if playing != Some(candidate.reason) {
+                out.push(candidate);
+            }
+            playing = Some(candidate.reason);
+        }
+        out
+    }
+
+    /// What a place's [`Within`] comes to here, with the buttons placed so far.
+    /// `None` where it is after something this record hasn't got.
+    fn bounds(&self, within: &Within, placed: &[(u8, Spot, Option<u32>)]) -> Option<Bounds> {
+        let after = match within.after {
+            None => None,
+            Some(Mark::Bar(n)) => Some(self.bar(n)?),
+            Some(Mark::Button(letter)) => {
+                Some(placed.iter().find(|(taken, _, _)| *taken == letter)?.1.at)
+            }
+        };
+        // A bar the record doesn't reach is no bound at all.
+        let by = within.by.and_then(|n| self.bar(n));
+        Some(Bounds { after, by, before: within.before, then: within.then })
+    }
+
+    fn holds(&self, bounds: &Bounds, at: u32) -> bool {
+        let later = |from: u32, at: u32| at >= from.saturating_add(TOGETHER_MS);
+        let any = |kind: Kind, inside: &dyn Fn(u32) -> bool| {
+            let mut arrivals = self.arrivals().into_iter();
+            arrivals.any(|c| c.reason == Reason::Section(kind) && inside(c.time_ms))
+        };
+        let after = bounds.after.is_none_or(|from| later(from, at));
+        let by = bounds.by.is_none_or(|by| !later(by, at));
+        let clear = bounds.before.is_none_or(|kind| {
+            !any(kind, &|t| t < at && bounds.after.is_none_or(|from| later(from, t)))
+        });
+        after && by && clear && bounds.then.is_none_or(|kind| any(kind, &|t| later(at, t)))
+    }
+
     /// Every spot a place could mean, in time order.
-    fn spots(&self, place: &Place) -> Vec<Spot> {
+    fn spots(&self, place: &Place, placed: &[(u8, Spot, Option<u32>)]) -> Vec<Spot> {
+        let Some(bounds) = self.bounds(&place.within, placed) else { return Vec::new() };
         let of = |candidate: &Candidate| Spot {
             at: candidate.time_ms,
             reason: Some(candidate.reason),
             label: candidate.comment(),
+            counted: false,
         };
-        let found: Vec<&Candidate> = self
-            .candidates
-            .iter()
+        let sections = match (place.what, place.which) {
+            // The main one and the longest are one section each, wherever in a
+            // run it is.
+            (What::Section(_), Which::Main | Which::Longest) => None,
+            (What::Section(_), _) => Some(self.arrivals()),
+            _ => None,
+        };
+        let from = sections.unwrap_or_else(|| self.candidates.iter().collect());
+        let found: Vec<&Candidate> = from
+            .into_iter()
             .filter(|candidate| match place.what {
                 What::Phrase => is_a_phrase(candidate),
                 What::Section(kind) => candidate.reason == Reason::Section(kind),
@@ -1341,13 +1554,24 @@ impl Record<'_> {
                     !candidate.reason.is_section() && candidate.reason != Reason::Instrumental
                 }
                 What::Instrumental => candidate.reason == Reason::Instrumental,
-                What::Start | What::Every(_) => false,
+                What::Start | What::Every(_) | What::Bar(_) => false,
             })
             .filter(|candidate| self.allows(place.what, candidate.time_ms))
+            .filter(|candidate| self.holds(&bounds, candidate.time_ms))
             .collect();
         let mut spots: Vec<Spot> = match place.what {
             What::Start => {
-                vec![Spot { at: self.start, reason: None, label: "start".into() }]
+                vec![Spot { at: self.start, reason: None, label: "start".into(), counted: false }]
+            }
+            What::Bar(n) => {
+                let at = self.bar(n);
+                let spot = at.map(|at| Spot {
+                    at,
+                    reason: self.kind_at(at).map(Reason::Section),
+                    label: format!("bar {n}"),
+                    counted: true,
+                });
+                spot.into_iter().collect()
             }
             What::Every(beats) => (self.beat(self.from.max(self.start))..self.grid.len())
                 .step_by(beats.max(1) as usize)
@@ -1359,6 +1583,7 @@ impl Record<'_> {
                         at,
                         reason: kind.map(Reason::Section),
                         label: kind.map_or("cue", Kind::label).to_string(),
+                        counted: false,
                     }
                 })
                 .collect(),
@@ -1498,10 +1723,15 @@ impl Rules {
                 placed.iter().all(|(taken, _, _)| *taken != letter)
             };
             // One moment is one button, except that a jump to it and a loop
-            // on it are two things to do with it.
+            // on it are two things to do with it. And a bar counted out is
+            // the same bar on every record, so it takes nothing from what
+            // happens to be on it: with B on bar 33 and the drop there too,
+            // both buttons have to be there for either to mean one thing.
             let free = |placed: &[(u8, Spot, Option<u32>)], spot: &Spot, looping: bool| {
                 placed.iter().all(|(_, other, loops)| {
-                    other.at.abs_diff(spot.at) >= TOGETHER_MS || loops.is_some() != looping
+                    other.at.abs_diff(spot.at) >= TOGETHER_MS
+                        || loops.is_some() != looping
+                        || other.counted != spot.counted
                 })
             };
             let untouched = |placed: &[(u8, Spot, Option<u32>)], spot: &Spot| {
@@ -1519,7 +1749,7 @@ impl Rules {
                     };
                     let spot = places
                         .iter()
-                        .flat_map(|place| record.spots(place))
+                        .flat_map(|place| record.spots(place, &placed))
                         .find(|spot| free(&placed, spot, loops.is_some()));
                     placed.extend(spot.map(|spot| (letter, spot, loops)));
                 }
@@ -1531,7 +1761,7 @@ impl Rules {
             };
             let letters: Vec<u8> = letters.into_iter().filter(|&l| empty(&placed, l)).collect();
             let mut spots: Vec<Spot> =
-                statement.places.iter().flat_map(|place| record.spots(place)).collect();
+                statement.places.iter().flat_map(|place| record.spots(place, &placed)).collect();
             if !statement.either {
                 spots.sort_by_key(|spot| spot.at);
                 spots.dedup_by(|b, a| b.at.abs_diff(a.at) < TOGETHER_MS);
@@ -1640,7 +1870,7 @@ mod tests {
                 "Nothing goes in the intro or the outro",
             ]
         );
-        assert_eq!(read(BUILT_IN[0].1).rules, read(ASKED).rules, "and is the one that ships");
+        assert_eq!(read(BUILT_IN[1].1).rules, read(ASKED).rules, "and is the one that ships");
     }
 
     #[test]
@@ -1675,7 +1905,138 @@ mod tests {
             assert!(!reading.rules.is_empty(), "{name}");
         }
         let ten = [Intro, Build, Drop, Break, Build, Drop, Break, Build, Drop, Outro];
-        assert_eq!(on(BUILT_IN[1].1, &ten), "A1 B2 C3 D4 E5 F6 G7 H8");
+        assert_eq!(on(BUILT_IN[2].1, &ten), "A1 B2 C3 D4 E5 F6 G7 H8");
+    }
+
+    /// Bars, drops and breaks: the third that ships, which the owner asked for
+    /// by letter.
+    const LAYOUT: &str = BUILT_IN[0].1;
+
+    /// Each button with the bar it is on, for phrases given by the bar they
+    /// start on.
+    fn at_bars(text: &str, phrases: &[(u32, Kind)], bars: u32) -> String {
+        let ends = phrases.iter().skip(1).map(|&(bar, _)| bar).chain([bars + 1]);
+        let candidates: Vec<Candidate> = phrases
+            .iter()
+            .zip(ends)
+            .map(|(&(bar, kind), end)| Candidate {
+                bars: Some((end - bar) as u16),
+                ..Candidate::new((bar - 1) * BAR, Reason::Section(kind))
+            })
+            .collect();
+        let mut cues = read(text).rules.place(0, &grid(bars as usize), &candidates);
+        cues.sort_by_key(|cue| cue.hot_cue);
+        let said = cues
+            .iter()
+            .map(|cue| format!("{}{}", char::from(b'A' + cue.hot_cue - 1), cue.time_ms / BAR + 1));
+        said.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_layout_of_bars_drops_and_breaks_is_read_as_it_was_asked_for() {
+        assert_eq!(
+            understood(LAYOUT),
+            [
+                "A: bar 1",
+                "B: bar 33",
+                "C: the first drop after bar 33 and before any break, or failing that the last \
+                 drop by bar 33 and with a break after it, or failing that the first drop",
+                "D: the first break after C and with a drop after it, or failing that the first \
+                 build after C and with a drop after it",
+                "E: the first drop after D",
+                "F: the last drop after E",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_layout_goes_where_the_record_has_its_first_drop_its_break_and_the_drops_after() {
+        let song = [
+            (1, Intro),
+            (17, Build),
+            (33, Build),
+            (65, Drop),
+            (81, Drop),
+            (97, Break),
+            (113, Build),
+            (129, Drop),
+            (161, Break),
+            (177, Drop),
+            (193, Drop),
+            (209, Outro),
+        ];
+        assert_eq!(at_bars(LAYOUT, &song, 224), "A1 B33 C65 D97 E129 F177");
+    }
+
+    #[test]
+    fn the_first_drop_is_the_one_that_comes_in_after_bar_33_and_not_a_groove_called_one() {
+        // A record from the owner's library, who put the drop on 57 by hand.
+        let song = [
+            (1, Intro),
+            (33, Drop),
+            (45, Build),
+            (57, Drop),
+            (73, Drop),
+            (97, Drop),
+            (113, Break),
+            (120, Build),
+            (129, Drop),
+            (177, Break),
+            (201, Outro),
+        ];
+        // And nothing on F: the break at 177 is the way out, with no drop to
+        // follow it, and E is after the only other.
+        assert_eq!(at_bars(LAYOUT, &song, 209), "A1 B33 C57 D113 E129");
+    }
+
+    #[test]
+    fn a_drop_playing_through_bar_33_to_the_break_is_the_first_drop() {
+        // On bar 33 itself both buttons are there, so that each means one
+        // thing on every record.
+        let song = [(1, Intro), (33, Drop), (65, Drop), (73, Break), (89, Drop), (121, Outro)];
+        assert_eq!(at_bars(LAYOUT, &song, 128), "A1 B33 C33 D73 E89");
+        let song = [(1, Intro), (17, Drop), (41, Drop), (73, Break), (89, Drop), (121, Outro)];
+        assert_eq!(at_bars(LAYOUT, &song, 128), "A1 B33 C17 D73 E89");
+        // A short edit: the drop on 33 is what the only break leads to.
+        let song = [(1, Intro), (17, Drop), (25, Break), (33, Drop), (57, Outro)];
+        assert_eq!(at_bars(LAYOUT, &song, 64), "A1 B33 C17 D25 E33");
+    }
+
+    #[test]
+    fn a_break_nobody_drops_out_of_is_not_the_break() {
+        let song = [(1, Intro), (49, Drop), (57, Build), (65, Drop), (97, Break), (113, Outro)];
+        assert_eq!(at_bars(LAYOUT, &song, 128), "A1 B33 C49 D57 E65");
+        // One drop and out: nothing to put on D, E or F.
+        assert_eq!(at_bars(LAYOUT, &[(1, Intro), (65, Drop), (97, Outro)], 128), "A1 B33 C65");
+        // And a record that stops short of bar 33 has no B.
+        assert_eq!(at_bars(LAYOUT, &[(1, Intro), (9, Drop)], 30), "A1 C9");
+    }
+
+    #[test]
+    fn drops_one_after_another_are_one_drop_and_a_fill_does_not_end_it() {
+        let song =
+            [(1, Intro), (9, Drop), (17, Drop), (25, Build), (27, Drop), (33, Break), (41, Drop)];
+        assert_eq!(at_bars("A on the first drop, B on the second drop", &song, 64), "A9 B41");
+        // A phrase is still a phrase.
+        assert_eq!(at_bars("A on the third phrase", &song, 64), "A17");
+    }
+
+    #[test]
+    fn a_bar_can_be_named_by_its_number() {
+        for text in ["B on bar 33", "B on the 33rd bar", "B on the first beat of the 33rd bar"] {
+            assert_eq!(understood(text), ["B: bar 33"], "{text}");
+        }
+        assert_eq!(understood("A 8 bars after bar 33"), ["A: 8 bars after the start of bar 33"]);
+        for text in ["B on the second bar of the drop", "B on bar 2 of the drop"] {
+            assert_ne!(read(text).missed, [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_place_after_a_button_that_went_nowhere_is_nowhere() {
+        let text = "A on the first break. B on the first drop after A.";
+        assert_eq!(on(text, &[Intro, Drop, Build, Drop]), "");
+        assert_eq!(on(text, &[Intro, Drop, Break, Drop]), "A2 B3");
     }
 
     #[test]
@@ -1850,7 +2211,7 @@ mod tests {
             "A", "a", "H", "to", "and", ",", ".", "first", "last", "but", "one", "2", "bar",
             "bars", "loop", "drop", "phrases", "before", "after", "not", "or", "rest", "every",
             "start", "of", "the", "track", "both", "if", "it", "no", "-", "0", "ends", "hook",
-            "999", "longest", "é",
+            "999", "longest", "é", "by", "with", "33rd", "bar", "C",
         ];
         let (grid, candidates) = arranged(&[Intro, Build, Drop, Break, Drop, Outro]);
         // A fixed walk rather than chance, so a failure is the same twice.

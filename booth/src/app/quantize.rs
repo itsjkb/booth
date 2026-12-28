@@ -30,7 +30,8 @@ impl To {
 /// removed is missed at once, and cues have to be listened to.
 const STANDS_FOR: Duration = Duration::from_secs(180);
 
-/// Cues that were put on the grid, and how they were.
+/// Cues that were put on the grid, or placed again by a ruleset, and how they
+/// were.
 pub(super) struct Quantized {
     pub(super) said: String,
     pub(super) until: Instant,
@@ -342,7 +343,29 @@ impl App {
         self.pending_rebuild = true;
     }
 
-    /// Undo [`Self::quantize_cues`]. A track whose cues or sections were changed
+    /// Put these cues on their tracks, and offer the way back, as after
+    /// quantizing. For [`Self::place_hot_cues`].
+    pub(super) fn swap_cues(&mut self, said: String, cues: Vec<(u32, Vec<CueMark>)>) {
+        let mut tracks = Vec::new();
+        for (id, cues) in cues {
+            let Some(track) = self.library.get_mut(id) else { continue };
+            pin_the_one(track);
+            let phrases = track.phrases.clone();
+            let after = (cues.clone(), phrases.clone());
+            let before = (std::mem::replace(&mut track.cues, cues), phrases);
+            tracks.push(Was { id, before, after });
+            self.prep_changed(id);
+        }
+        if self.replaced_cues.as_ref().is_some_and(|(of, ..)| tracks.iter().any(|t| t.id == *of)) {
+            self.replaced_cues = None;
+        }
+        self.note(said.clone(), theme::go());
+        self.quantized = Some(Quantized { said, until: Instant::now() + STANDS_FOR, tracks });
+        self.pending_save = true;
+        self.pending_rebuild = true;
+    }
+
+    /// Undo [`Self::quantize_cues`] or [`Self::place_hot_cues`]. A track whose cues or sections were changed
     /// since keeps the change.
     pub(super) fn unquantize(&mut self) {
         let Some(quantized) = self.quantized.take() else { return };
@@ -447,7 +470,8 @@ impl App {
                     To::Beat => "Quantize cues to the beat",
                     To::Bar => "Quantize cues to the bar",
                 };
-                menu_line(ui, name, off.len(), quantize_help(to)).then_some(to)
+                let none = "There is no cue here that this would move.";
+                menu_line(ui, name, off.len(), quantize_help(to), none).then_some(to)
             }),
             false => {
                 let batch = Batch {
@@ -490,7 +514,7 @@ impl App {
 
 /// One thing to do to however many tracks need it, as a line of the Prepare
 /// menu: in line with the ones that have a second button at the end.
-fn menu_line(ui: &mut Ui, name: &str, count: usize, help: &str) -> bool {
+pub(super) fn menu_line(ui: &mut Ui, name: &str, count: usize, help: &str, none: &str) -> bool {
     let mut asked = false;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 26.0),
@@ -505,7 +529,7 @@ fn menu_line(ui: &mut Ui, name: &str, count: usize, help: &str) -> bool {
             asked = ui
                 .add_enabled(count > 0, button)
                 .on_hover_text(help)
-                .on_disabled_hover_text("There is no cue here that this would move.")
+                .on_disabled_hover_text(none)
                 .clicked();
             if asked {
                 ui.close();

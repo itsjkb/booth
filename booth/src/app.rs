@@ -1255,6 +1255,8 @@ enum Pending {
     GridStep(crate::snap::Step),
     /// Put the cues these tracks already have on their grids.
     QuantizeCues(Vec<u32>, quantize::To),
+    /// Place the ruleset's hot cues on tracks that have others.
+    PlaceHotCues(Vec<u32>),
     /// Settle one question: the fingerprint's answer, the path's, or the one
     /// the track already had.
     AnswerMatch {
@@ -9688,6 +9690,7 @@ impl App {
             if let Some(again) = show(precise, ui) {
                 self.precise_cue_showing(again);
             }
+            self.place_batch(ui, menu);
             self.quantize_batch(ui, menu);
             // Only with the setting on, the same as the per-track button:
             // with levelling off this is a control whose whole message is
@@ -11734,6 +11737,7 @@ impl App {
                 Pending::FlipQuantize => self.flip_quantize(),
                 Pending::GridStep(step) => self.set_grid(|config| config.grid_step = step),
                 Pending::QuantizeCues(ids, to) => self.quantize_cues(&ids, to),
+                Pending::PlaceHotCues(ids) => self.place_hot_cues(&ids),
                 Pending::PaintAs(mode) => {
                     self.config.paint = mode;
                     if let Err(e) = self.config.save(&self.config_path) {
@@ -23269,6 +23273,47 @@ mod tests {
                 app.config.cue_rules.chosen.clear();
                 app.auto_cue_from(id, None, None);
                 assert_eq!(hot(&app, id), own, "and Booth's own are there to go back to");
+            }
+
+            /// As Settings has it, for "Bars, drops and breaks".
+            const LAYOUT: &str = "Bars, drops and breaks";
+
+            #[test]
+            fn tracks_already_cued_take_the_ruleset_when_asked_and_give_it_back() {
+                let (mut app, id) = arranged("place", &SONG);
+                app.auto_cue_from(id, None, None);
+                let mine = CueMark {
+                    letter: 5,
+                    time_ms: 90_000,
+                    label: "mine".into(),
+                    color: [1, 2, 3],
+                    loop_end_ms: None,
+                    yours: true,
+                };
+                let track = app.library.get_mut(id).unwrap();
+                track.cues.retain(|cue| cue.letter != 5);
+                track.cues.push(mine.clone());
+                let (before, marks) = (track.cues.clone(), markers(&app, id));
+
+                app.place_hot_cues(&[id]);
+                assert_eq!(app.library.get(id).unwrap().cues, before, "no ruleset is chosen");
+
+                app.config.cue_rules.chosen = LAYOUT.into();
+                app.place_hot_cues(&[id]);
+                let mut letters: Vec<String> = hot(&app, id).into_iter().map(|cue| cue.0).collect();
+                letters.sort();
+                assert_eq!(letters, ["A", "B", "C", "D", "E"]);
+                let at = |letter: &str| hot(&app, id).into_iter().find(|cue| cue.0 == letter);
+                assert_eq!(at("B").map(|cue| cue.1), Some(64), "bar 33");
+                assert_eq!(at("E").map(|cue| cue.1), Some(90), "theirs, and not the drop");
+                assert!(app.library.get(id).unwrap().cues.contains(&mine));
+                assert_eq!(markers(&app, id), marks);
+                assert!(app.library.get(id).unwrap().edited.is_some(), "a drive has to be told");
+
+                // Once more changes nothing, and leaves the way back as it was.
+                app.place_hot_cues(&[id]);
+                app.unquantize();
+                assert_eq!(app.library.get(id).unwrap().cues, before);
             }
 
             #[test]
